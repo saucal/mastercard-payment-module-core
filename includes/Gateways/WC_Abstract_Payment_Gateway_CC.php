@@ -58,6 +58,14 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 
 
 	/**
+	 * Languages the Hosted Checkout page supports, from Mastercard's list. Any region of these is sent as is.
+	 *
+	 * @var array
+	 */
+	const HOSTED_CHECKOUT_LANGUAGES = array( 'ar', 'cs', 'de', 'el', 'en', 'es', 'et', 'fr', 'in', 'it', 'ja', 'ka', 'lt', 'lv', 'my', 'nl', 'pl', 'pt', 'ro', 'sk', 'vi', 'zh' );
+
+
+	/**
 	 * Block compatibility class.
 	 *
 	 * @var string
@@ -2352,9 +2360,21 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 			),
 		);
 
-		// Shows the payment page in the store's language. The gateway rejects the request for tags other than "xx" or "xx_YY".
-		if ( preg_match( '/^[a-z]{2}(_[A-Z]{2})?/', get_locale(), $locale ) ) {
-			$interaction['locale'] = $locale[0];
+		// Shows the payment page in the store's language when the gateway supports it, keeping the region for its
+		// number format ("de_CH" shows "1.00", "de" shows "1,00"). Any other language is left out, so the page follows
+		// the payer's browser: the gateway shows English for a language it doesn't support, and rejects the whole
+		// request for tags other than "xx" or "xx_YY".
+		$aliases = array(
+			'zh_TW' => 'zh_HK', // The gateway shows Simplified Chinese for "zh_TW".
+			'ary'   => 'ar',
+			'id'    => 'in',    // The gateway shows English for "id".
+		);
+		$locale  = get_locale();
+		if ( preg_match( '/^([a-z]{2})(_[A-Z]{2})?(?![a-z])/', $aliases[ $locale ] ?? $locale, $match ) ) {
+			$language = $aliases[ $match[1] ] ?? $match[1];
+			if ( in_array( $language, self::HOSTED_CHECKOUT_LANGUAGES, true ) ) {
+				$interaction['locale'] = $language . ( $match[2] ?? '' );
+			}
 		}
 
 		/**
