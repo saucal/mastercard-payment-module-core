@@ -58,11 +58,11 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 
 
 	/**
-	 * Languages the Hosted Checkout page supports, as listed by Mastercard.
+	 * Languages the Hosted Checkout page supports, from Mastercard's list. Any region of these is sent as is.
 	 *
 	 * @var array
 	 */
-	const HOSTED_CHECKOUT_LOCALES = array( 'ar', 'cs', 'de', 'de_AT', 'el', 'en', 'es', 'es_MX', 'et', 'fr', 'fr_CA', 'in', 'it', 'ja', 'ka', 'lt', 'lv', 'my', 'nl', 'pl', 'pt', 'ro', 'sk', 'vi', 'zh', 'zh_HK' );
+	const HOSTED_CHECKOUT_LANGUAGES = array( 'ar', 'cs', 'de', 'el', 'en', 'es', 'et', 'fr', 'in', 'it', 'ja', 'ka', 'lt', 'lv', 'my', 'nl', 'pl', 'pt', 'ro', 'sk', 'vi', 'zh' );
 
 
 	/**
@@ -2372,7 +2372,7 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 		$locale  = get_locale();
 		if ( preg_match( '/^([a-z]{2})(_[A-Z]{2})?(?![a-z])/', $aliases[ $locale ] ?? $locale, $match ) ) {
 			$language = $aliases[ $match[1] ] ?? $match[1];
-			if ( in_array( $language, self::HOSTED_CHECKOUT_LOCALES, true ) ) {
+			if ( in_array( $language, self::HOSTED_CHECKOUT_LANGUAGES, true ) ) {
 				$interaction['locale'] = $language . ( $match[2] ?? '' );
 			}
 		}
