@@ -2360,20 +2360,20 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 			),
 		);
 
-		// Shows the payment page in the store's language when the gateway supports it. Any other language is left out,
-		// so the page follows the payer's browser: the gateway shows English for a language it doesn't support,
-		// and rejects the whole request for tags other than "xx" or "xx_YY".
+		// Shows the payment page in the store's language when the gateway supports it, keeping the region for its
+		// number format ("de_CH" shows "1.00", "de" shows "1,00"). Any other language is left out, so the page follows
+		// the payer's browser: the gateway shows English for a language it doesn't support, and rejects the whole
+		// request for tags other than "xx" or "xx_YY".
 		$aliases = array(
-			'zh_TW' => 'zh_HK', // Plain "zh" is Simplified Chinese.
+			'zh_TW' => 'zh_HK', // The gateway shows Simplified Chinese for "zh_TW".
 			'ary'   => 'ar',
 			'id'    => 'in',    // The gateway shows English for "id".
 		);
 		$locale  = get_locale();
-		foreach ( array( $locale, substr( $locale, 0, 5 ), strtok( $locale, '_' ) ) as $candidate ) {
-			$candidate = $aliases[ $candidate ] ?? $candidate;
-			if ( in_array( $candidate, self::HOSTED_CHECKOUT_LOCALES, true ) ) {
-				$interaction['locale'] = $candidate;
-				break;
+		if ( preg_match( '/^([a-z]{2})(_[A-Z]{2})?(?![a-z])/', $aliases[ $locale ] ?? $locale, $match ) ) {
+			$language = $aliases[ $match[1] ] ?? $match[1];
+			if ( in_array( $language, self::HOSTED_CHECKOUT_LOCALES, true ) ) {
+				$interaction['locale'] = $language . ( $match[2] ?? '' );
 			}
 		}
 
