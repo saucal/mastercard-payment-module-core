@@ -319,6 +319,16 @@ test.describe.serial('Subscription Change Payment with 3DS Challenge', () => {
       .toBe(subscriptionAgreementId(config.paymentMethodSlug, opened.subscriptionId!));
     expect(verify!.response.body.sourceOfFunds?.provided?.card?.number, 'the new card')
       .toContain(cards.mastercard3.number.slice(-4));
+
+    // The notice shows even if saving the card failed; the renewal proves it was saved.
+    const renewalDate = new Date().toISOString().slice(0, 19);
+    const renewalOffset = await getLogEntryCount(renewalDate);
+    await assertSubscriptionRenews(adminPage, config, opened);
+    const renewalLogs: LogEntry[] = (await getLogs(renewalDate, '', renewalOffset)).logs[0]?.content ?? [];
+    const pay = renewalLogs.find((l) => l.request?.body?.apiOperation === 'PAY'
+      && l.request?.body?.transaction?.source === 'MERCHANT');
+    expect(pay?.response?.body?.sourceOfFunds?.provided?.card?.number, 'the renewal charges the new card')
+      .toContain(cards.mastercard3.number.slice(-4));
   });
 });
 
