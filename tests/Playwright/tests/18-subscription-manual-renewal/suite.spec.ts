@@ -37,7 +37,7 @@ import { billing } from '../../fixtures/billing';
  * disturb the agreement the automatic one depends on.
  *
  * Needs WooCommerce Subscriptions "Accept Early Renewal Payments" on; without it
- * there is no "Renew now" link and MC-065 skips.
+ * there is no "Renew now" link and MC-065 and MC-073 skip.
  */
 
 const SETTINGS = {

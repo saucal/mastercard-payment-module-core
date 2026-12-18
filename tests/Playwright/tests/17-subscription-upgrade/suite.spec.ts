@@ -31,6 +31,10 @@ import { billing } from '../../fixtures/billing';
  * variable subscription with two plans configured as
  * PRODUCT_SUBSCRIPTION_BASIC / PRODUCT_SUBSCRIPTION_PREMIUM (variation ids), and
  * upgrades set to prorate. Without the plans the suite skips.
+ *
+ * MC-074 also needs a third variation on the same variable product, its "plan"
+ * attribute set to exactly "Yearly" and billed every 1 year; without it MC-074
+ * skips.
  */
 
 /**
@@ -258,6 +262,12 @@ test.describe.serial('Subscription Upgrade', () => {
 
 // === MC-074: A switch to another billing period establishes that period's terms ===
 
+/**
+ * WooCommerce Subscriptions applies a switch only once its order is paid, so the
+ * agreement a switch opens used to carry the old plan's frequency, minimum gap
+ * and amount: a yearly-to-monthly switch said YEARLY, 365 days (ClickUp
+ * 1dfmcez67f7). Each switch here must establish the new plan's terms.
+ */
 test.describe.serial('Subscription Switch between Billing Periods', () => {
   let yearly = 0;
   let baseline: SubscriptionCheckout | undefined;
@@ -270,7 +280,7 @@ test.describe.serial('Subscription Switch between Billing Periods', () => {
   });
 
   test('MC-074 - Yearly to monthly establishes a monthly agreement', async ({ page, adminPage, emailPage }) => {
-    test.skip(!yearly || !config.products.subscriptionBasic, 'No "Yearly" plan next to Basic: nothing to switch between.');
+    test.skip(!yearly || !config.products.subscriptionBasic, 'No "Yearly" plan (plan attribute "Yearly", billed yearly) on the Basic product: nothing to switch between.');
     await switchCheckoutMode('classic');
     baseline = await checkoutSubscription({ page, adminPage, emailPage }, config, {
       card: CARD, threeDS: 'always', productId: yearly, paymentFrequency: 'YEARLY',
