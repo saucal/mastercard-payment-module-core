@@ -929,13 +929,12 @@ trait Subscriptions {
 			return $payment_data;
 		}
 
-		$payment_data['authentication']['redirectResponseUrl'] = wp_nonce_url(
-			add_query_arg(
-				array(
-					'change_payment_method' => 1,
-				),
-				$payment_data['authentication']['redirectResponseUrl']
-			)
+		// Not wp_nonce_url(): it HTML-escapes the separators, and the gateway sends the
+		// payer back to `&amp;nonce=`, so the return's own nonce is lost.
+		$payment_data['authentication']['redirectResponseUrl'] = add_query_arg(
+			'change_payment_method',
+			1,
+			$payment_data['authentication']['redirectResponseUrl']
 		);
 
 		return $payment_data;
