@@ -283,7 +283,7 @@ test.describe.serial('Subscription Change Payment with 3DS Challenge', () => {
     /**
      * MC-071 changes to a saved frictionless card, so the customer never leaves
      * the site. A challenge sends them to the ACS and back through the 3DS
-     * return URL; that URL once carried HTML-escaped separators (`&#038;`), so
+     * return URL; that URL once carried HTML-escaped separators (`&amp;`), so
      * the return lost its nonce and failed with "Nonce verification is missing
      * or invalid." (ClickUp 1dfmcez639h).
      */

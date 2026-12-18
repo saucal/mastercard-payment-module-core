@@ -1125,7 +1125,8 @@ trait Subscriptions {
 	 * @return bool
 	 */
 	public function maybe_hide_capture_meta_box_subscription( $add_meta_box, $order ) {
-		// A renewal the customer pays follows Payment Capture, so it may wait for capture.
+		// A renewal can wait for capture under Authorize Only; the box itself still
+		// shows only when there is something to capture.
 		if ( $this->has_subscription( $order ) && ! $this->is_payer_paid_renewal( $order ) ) {
 			return false;
 		}
