@@ -158,7 +158,7 @@ trait Subscriptions {
 		// nothing, and the gateway rejects one that does not match its 3DS
 		// authentication.
 		if ( 'VERIFY' === $api_operation && $this->is_switch_order( $order ) ) {
-			$payment_data['order']['amount'] = $subscription->get_total( 'edit' );
+			$payment_data['order']['amount'] = $this->plan_terms( $subscription, $order )['total'];
 		}
 
 		return array_merge(
@@ -232,7 +232,7 @@ trait Subscriptions {
 		if ( ! isset( $payment_data['order'] ) || ! is_array( $payment_data['order'] ) ) {
 			$payment_data['order'] = array();
 		}
-		$payment_data['order']['amount'] = $subscription->get_total( 'edit' );
+		$payment_data['order']['amount'] = $this->plan_terms( $subscription, $order )['total'];
 
 		return $payment_data;
 	}
@@ -424,13 +424,13 @@ trait Subscriptions {
 			'type'                       => 'RECURRING',
 			'amountVariability'          => 'FIXED',
 			'id'                         => $this->agreement_id_for_order( $subscription, $order ),
-			'paymentFrequency'           => $this->formatted_subscription_period( $subscription ),
+			'paymentFrequency'           => $this->formatted_subscription_period( $subscription, $order ),
 			'startDate'                  => gmdate( 'Y-m-d' ),
 			'expiryDate'                 => $this->agreement_expiry_date( $end_date, $establishing ),
 			// max(1): array_filter() below drops a 0, and a dropped value fails the
 			// same validation as omitting it — which would bite whenever the next
 			// payment is less than a day away.
-			'minimumDaysBetweenPayments' => $establishing ? max( 1, $this->calculate_min_days_between_payments( $subscription ) ) : '',
+			'minimumDaysBetweenPayments' => $establishing ? max( 1, $this->calculate_min_days_between_payments( $subscription, $order ) ) : '',
 		);
 	}
 
@@ -457,14 +457,16 @@ trait Subscriptions {
 	 * Calculate minimum days between payments.
 	 *
 	 * @param WC_Subscription $subscription Subscription object.
+	 * @param WC_Order|null   $order        The order being paid, if any.
 	 * @return int
 	 */
-	protected function calculate_min_days_between_payments( $subscription ) {
+	protected function calculate_min_days_between_payments( $subscription, $order = null ) {
 		if ( ! $subscription instanceof WC_Subscription ) {
 			return 1;
 		}
 
-		$next_payment_date = $subscription->get_date( 'next_payment' );
+		$terms             = $this->plan_terms( $subscription, $order );
+		$next_payment_date = $terms['next_payment'];
 
 		if ( empty( $next_payment_date ) ) {
 			return 1;
@@ -475,11 +477,90 @@ trait Subscriptions {
 			return 1;
 		}
 
-		$time_diff = $next_payment_date - time();
+		$now       = time();
+		$time_diff = $next_payment_date - $now;
+
+		// Payments after the next one are a billing cycle apart, and a switch can push the next one past that.
+		if ( function_exists( 'wcs_add_time' ) && $terms['interval'] > 0 ) {
+			$time_diff = min( $time_diff, wcs_add_time( $terms['interval'], $terms['period'], $now ) - $now );
+		}
 
 		return (int) ceil( $time_diff / DAY_IN_SECONDS );
 	}
 
+
+	/**
+	 * The billing schedule, next payment date and recurring total the order
+	 * leaves the subscription on.
+	 *
+	 * For a plan switch these are the new plan's: WooCommerce Subscriptions
+	 * applies a switch only once its order is paid, so while that order is being
+	 * paid the subscription still holds the old plan. The new plan waits in the
+	 * order's switch data and in a pending line item on the subscription.
+	 *
+	 * @param WC_Subscription $subscription Subscription object.
+	 * @param WC_Order|null   $order        The order being paid, if any.
+	 * @return array{period: string, interval: int, next_payment: string|int, total: string}
+	 */
+	protected function plan_terms( $subscription, $order = null ) {
+		$terms = array(
+			'period'       => $subscription->get_billing_period(),
+			'interval'     => (int) $subscription->get_billing_interval(),
+			'next_payment' => $subscription->get_date( 'next_payment' ),
+			'total'        => $subscription->get_total( 'edit' ),
+		);
+
+		if ( ! $this->is_switch_order( $order ) ) {
+			return $terms;
+		}
+
+		$switch_data = $order->get_meta( '_subscription_switch_data' );
+		$switch      = is_array( $switch_data ) ? ( $switch_data[ $subscription->get_id() ] ?? array() ) : array();
+
+		if ( ! empty( $switch['billing_schedule']['_billing_period'] ) ) {
+			$terms['period'] = $switch['billing_schedule']['_billing_period'];
+		}
+		if ( ! empty( $switch['billing_schedule']['_billing_interval'] ) ) {
+			$terms['interval'] = (int) $switch['billing_schedule']['_billing_interval'];
+		}
+		if ( isset( $switch['dates']['update'] ) && array_key_exists( 'next_payment', $switch['dates']['update'] ) ) {
+			$terms['next_payment'] = $switch['dates']['update']['next_payment'];
+		}
+
+		// The new item is a line_item_pending_switch, which WooCommerce cannot load
+		// as an object (no item group or class), so its totals are read as meta.
+		$item_total = function ( $item_id ) use ( $subscription ) {
+			if ( ! $item_id || (int) wc_get_order_id_by_order_item_id( $item_id ) !== $subscription->get_id() ) {
+				return null;
+			}
+			return (float) wc_get_order_item_meta( $item_id, '_line_total' ) + (float) wc_get_order_item_meta( $item_id, '_line_tax' );
+		};
+
+		$total = (float) $terms['total'];
+		foreach ( $switch['switches'] ?? array() as $items ) {
+			$add_id = $items['add_line_item'] ?? 0;
+			// Once the switch is applied the item is a plain line item, already in the total.
+			if ( ! $add_id || 'line_item_pending_switch' !== $this->order_item_type( $add_id ) ) {
+				continue;
+			}
+			$total += (float) $item_total( $add_id ) - (float) $item_total( $items['remove_line_item'] ?? 0 );
+		}
+		$terms['total'] = wc_format_decimal( max( 0, $total ), wc_get_price_decimals() );
+
+		return $terms;
+	}
+
+
+	/**
+	 * The type of an order item, read without loading it.
+	 *
+	 * @param int $item_id Order item ID.
+	 * @return string
+	 */
+	protected function order_item_type( $item_id ) {
+		global $wpdb;
+		return (string) $wpdb->get_var( $wpdb->prepare( "SELECT order_item_type FROM {$wpdb->prefix}woocommerce_order_items WHERE order_item_id = %d", $item_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	}
 
 	/**
 	 * Check if the order has a subscription.
@@ -554,20 +635,21 @@ trait Subscriptions {
 	 * Format the subscription period for the payment request.
 	 *
 	 * @param WC_Subscription $subscription Subscription object.
+	 * @param WC_Order|null   $order        The order being paid, if any.
 	 * @return string
 	 */
-	protected function formatted_subscription_period( $subscription ) {
+	protected function formatted_subscription_period( $subscription, $order = null ) {
 		if ( ! $subscription instanceof WC_Subscription ) {
 			return 'OTHER';
 		}
 
-		$interval = $subscription->get_billing_interval();
+		$terms = $this->plan_terms( $subscription, $order );
 
-		if ( 1 !== (int) $interval ) {
+		if ( 1 !== (int) $terms['interval'] ) {
 			return 'OTHER';
 		}
 
-		$period = $subscription->get_billing_period();
+		$period = $terms['period'];
 
 		switch ( $period ) {
 			case 'day':
