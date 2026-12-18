@@ -11,6 +11,8 @@ namespace GatewayPaymentCore\GatewayAddons;
 
 use Exception;
 use WC_Order;
+use WC_Data_Store;
+use WC_Order_Item_Pending_Switch;
 use WC_Payment_Token_CC;
 use WC_Subscription;
 use WC_Subscriptions_Cart;
@@ -531,23 +533,23 @@ trait Subscriptions {
 			}
 		}
 
-		// The new item is a line_item_pending_switch, which WooCommerce cannot load
-		// as an object (no item group or class), so its totals are read as meta.
-		$item_total = function ( $item_id ) use ( $subscription ) {
-			if ( ! $item_id || (int) wc_get_order_id_by_order_item_id( $item_id ) !== $subscription->get_id() ) {
-				return null;
-			}
-			return (float) wc_get_order_item_meta( $item_id, '_line_total' ) + (float) wc_get_order_item_meta( $item_id, '_line_tax' );
-		};
-
+		// shortcut: line items only; a switch that also changes shipping or fees
+		// leaves those at the old plan's, until a switch needs that.
 		$total = (float) $terms['total'];
 		foreach ( $switch['switches'] ?? array() as $items ) {
-			$add_id = $items['add_line_item'] ?? 0;
-			// Once the switch is applied the item is a plain line item, already in the total.
-			if ( ! $add_id || 'line_item_pending_switch' !== $this->order_item_type( $add_id ) ) {
+			// WC_Order_Factory has no class for a pending switch item, so it is
+			// loaded directly; once applied it is a plain line item, already counted.
+			$added = $this->subscription_line_item( $items['add_line_item'] ?? 0, $subscription );
+			// get_type() is fixed by the class, so the stored type is read instead.
+			if ( ! $added || 'line_item_pending_switch' !== WC_Data_Store::load( 'order-item' )->get_order_item_type( $added->get_id() ) ) {
 				continue;
 			}
-			$total += (float) $item_total( $add_id ) - (float) $item_total( $items['remove_line_item'] ?? 0 );
+			$total += (float) $added->get_total() + (float) $added->get_total_tax();
+
+			$removed = $this->subscription_line_item( $items['remove_line_item'] ?? 0, $subscription );
+			if ( $removed ) {
+				$total -= (float) $removed->get_total() + (float) $removed->get_total_tax();
+			}
 		}
 		$terms['total'] = wc_format_decimal( max( 0, $total ), wc_get_price_decimals() );
 
@@ -556,14 +558,23 @@ trait Subscriptions {
 
 
 	/**
-	 * The type of an order item, read without loading it.
+	 * A product line item of the subscription, pending switch ones included.
 	 *
-	 * @param int $item_id Order item ID.
-	 * @return string
+	 * @param int             $item_id      Order item ID.
+	 * @param WC_Subscription $subscription Subscription object.
+	 * @return WC_Order_Item_Pending_Switch|null
 	 */
-	protected function order_item_type( $item_id ) {
-		global $wpdb;
-		return (string) $wpdb->get_var( $wpdb->prepare( "SELECT order_item_type FROM {$wpdb->prefix}woocommerce_order_items WHERE order_item_id = %d", $item_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	protected function subscription_line_item( $item_id, $subscription ) {
+		if ( ! $item_id || ! class_exists( 'WC_Order_Item_Pending_Switch' ) ) {
+			return null;
+		}
+		try {
+			// Its data store reads any product line item, whatever its type.
+			$item = new WC_Order_Item_Pending_Switch( $item_id );
+		} catch ( Exception $e ) {
+			return null;
+		}
+		return $item->get_id() && $item->get_order_id() === $subscription->get_id() ? $item : null;
 	}
 
 	/**
