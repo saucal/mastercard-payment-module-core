@@ -1021,7 +1021,8 @@ trait Subscriptions {
 	 * @return bool
 	 */
 	public function maybe_hide_capture_meta_box_subscription( $add_meta_box, $order ) {
-		if ( $this->has_subscription( $order ) ) {
+		// A renewal the customer pays follows Payment Capture, so it may wait for capture.
+		if ( $this->has_subscription( $order ) && ! $this->is_payer_paid_renewal( $order ) ) {
 			return false;
 		}
 

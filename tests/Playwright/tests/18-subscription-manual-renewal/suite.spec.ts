@@ -6,6 +6,8 @@ import {
   assertCaptureLogTrail,
   assertAgreementLog,
   verifySubscription,
+  assertCaptureFormVisible,
+  assertOrderStatus,
 } from '../../helpers/assertions';
 import {
   assertSubscriptionProduct,
@@ -17,6 +19,7 @@ import {
 import { selectGatewayOnAddPaymentMethod } from '../../helpers/my-account';
 import { fillHostedSessionCC } from '../../helpers/hosted-session';
 import { waitForUnblock } from '../../helpers/block-ui';
+import { navigateToOrder, capturePayment } from '../../helpers/admin-orders';
 import { handle3DSChallenge } from '../../helpers/three-ds';
 import config from '../../plugin-config';
 import { cards } from '../../fixtures/cards';
@@ -316,5 +319,49 @@ test.describe.serial('Subscription Change Payment with 3DS Challenge', () => {
       .toBe(subscriptionAgreementId(config.paymentMethodSlug, opened.subscriptionId!));
     expect(verify!.response.body.sourceOfFunds?.provided?.card?.number, 'the new card')
       .toContain(cards.mastercard3.number.slice(-4));
+  });
+});
+
+// === MC-073: An early renewal under Authorize Only can be captured ===
+
+test.describe.serial('Subscription Early Renewal under Authorize Only', () => {
+  test('MC-073 - Capture an authorized early renewal from the order page', async ({ page, adminPage, emailPage }) => {
+    /**
+     * A renewal the customer pays follows Payment Capture, so under Authorize
+     * Only it is authorized and waits on hold. The Payment Actions box is the
+     * only way to capture it, and it was hidden on every subscription order,
+     * renewals included (ClickUp 1dfmcez67b7).
+     */
+    await switchCheckoutMode('classic');
+    await configureGateway(config, { ...SETTINGS });
+    const { ctx: opened, email, password } = await checkoutSubscription(
+      { page, adminPage, emailPage }, config, { card: cards.visaChallenge, threeDS: 'always' },
+    );
+
+    await configureGateway(config, { ...SETTINGS, transaction_mode: 'AUTHORIZE' });
+    try {
+      await frontendLogin(page, email, password);
+      await page.goto(`/my-account/view-subscription/${opened.subscriptionId}/`);
+      const renewNow = page.locator('a.subscription_renewal_early').first();
+      const canRenewEarly = await renewNow.isVisible({ timeout: 5000 }).catch(() => false);
+      test.skip(!canRenewEarly, 'No "Renew now" link: Subscriptions "Accept Early Renewal Payments" is off.');
+
+      const ctx = await checkoutHostedSession(page, config, {
+        checkoutUrl: (await renewNow.getAttribute('href'))!,
+        billing: { ...billing, email },
+        card: cards.visaChallenge,
+        savedTokenIndex: 1,
+        threeDS: 'maybe',
+      });
+
+      await navigateToOrder(adminPage, ctx.orderNumber);
+      await assertOrderStatus(adminPage, 'On hold');
+      await assertCaptureFormVisible(adminPage, config, true);
+      await capturePayment(adminPage, config, String(ctx.order.total));
+      await assertOrderStatus(adminPage, 'Processing');
+      await verifySubscription(page, opened.subscriptionId!, { expectedStatus: 'Active', displayName: config.displayName });
+    } finally {
+      await configureGateway(config, { ...SETTINGS });
+    }
   });
 });
