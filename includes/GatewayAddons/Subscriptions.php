@@ -418,7 +418,7 @@ trait Subscriptions {
 		 * value). See agreement_expiry_date(). Callers array_filter() this array,
 		 * so an empty string omits the field.
 		 */
-		$end_date = $subscription->get_date( 'end' );
+		$end_date = $this->plan_terms( $subscription, $order )['end'];
 
 		return array(
 			'type'                       => 'RECURRING',
@@ -500,13 +500,14 @@ trait Subscriptions {
 	 *
 	 * @param WC_Subscription $subscription Subscription object.
 	 * @param WC_Order|null   $order        The order being paid, if any.
-	 * @return array{period: string, interval: int, next_payment: string|int, total: string}
+	 * @return array{period: string, interval: int, next_payment: string|int, end: string|int, total: string}
 	 */
 	protected function plan_terms( $subscription, $order = null ) {
 		$terms = array(
 			'period'       => $subscription->get_billing_period(),
 			'interval'     => (int) $subscription->get_billing_interval(),
 			'next_payment' => $subscription->get_date( 'next_payment' ),
+			'end'          => $subscription->get_date( 'end' ),
 			'total'        => $subscription->get_total( 'edit' ),
 		);
 
@@ -523,8 +524,11 @@ trait Subscriptions {
 		if ( ! empty( $switch['billing_schedule']['_billing_interval'] ) ) {
 			$terms['interval'] = (int) $switch['billing_schedule']['_billing_interval'];
 		}
-		if ( isset( $switch['dates']['update'] ) && array_key_exists( 'next_payment', $switch['dates']['update'] ) ) {
-			$terms['next_payment'] = $switch['dates']['update']['next_payment'];
+		// 0 is a real value here: no next payment, or no end.
+		foreach ( array( 'next_payment', 'end' ) as $date ) {
+			if ( isset( $switch['dates']['update'] ) && array_key_exists( $date, $switch['dates']['update'] ) ) {
+				$terms[ $date ] = $switch['dates']['update'][ $date ];
+			}
 		}
 
 		// The new item is a line_item_pending_switch, which WooCommerce cannot load
