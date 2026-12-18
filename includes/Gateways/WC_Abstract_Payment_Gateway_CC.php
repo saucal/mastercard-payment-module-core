@@ -861,7 +861,7 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 			$session
 		);
 
-		$saving_card = $this->is_forcing_save_payment_method() || $this->is_saving_payment_method() || WC()->session->get( 'PAYMENTS_CORE_HOOK_PREFIX_saving_payment_method' );
+		$saving_card = $this->is_forcing_save_payment_method( $order ) || $this->is_saving_payment_method() || WC()->session->get( 'PAYMENTS_CORE_HOOK_PREFIX_saving_payment_method' );
 		$using_token = $this->is_saved_payment_method() || ( 'CARD' === $session_data['sourceOfFunds']['type'] && isset( $session_data['sourceOfFunds']['token'] ) );
 		if ( $saving_card || $using_token ) {
 			if ( ! isset( $payment_data['sourceOfFunds'] ) ) {
@@ -1068,9 +1068,10 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 	/**
 	 * Is forcing the save of the payment method.
 	 *
+	 * @param WC_Order|null $order The order being paid, if any.
 	 * @return bool
 	 */
-	public function is_forcing_save_payment_method() {
+	public function is_forcing_save_payment_method( $order = null ) {
 		// Always save on add payment method page.
 		if ( is_add_payment_method_page() ) {
 			return true;
@@ -1080,8 +1081,11 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 		 * Filter whether saving the payment method should be forced.
 		 *
 		 * @since 1.0.0
+		 *
+		 * @param bool          $forced_save Whether to force saving.
+		 * @param WC_Order|null $order       The order being paid, if any.
 		 */
-		$forced_save = (bool) apply_filters( 'PAYMENTS_CORE_HOOK_PREFIX_forced_save_payment_method', false );
+		$forced_save = (bool) apply_filters( 'PAYMENTS_CORE_HOOK_PREFIX_forced_save_payment_method', false, $order );
 		return $forced_save;
 	}
 
@@ -1093,7 +1097,7 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 	 * @param array    $session_data Session data.
 	 */
 	public function maybe_save_cards( $order, $session_data ) {
-		$forced_save = $this->is_forcing_save_payment_method();
+		$forced_save = $this->is_forcing_save_payment_method( $order );
 
 		if ( ! $forced_save && ! $this->saved_cards ) {
 			return;
@@ -1149,6 +1153,10 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 		$payment_token_id = $this->payment_token()->process_saved_cards( $session_data, $user_id );
 
 		if ( ! $payment_token_id ) {
+			if ( $forced_save && $this->is_order( $order ) ) {
+				// A forced save that fails leaves nothing to charge later, and nobody is told.
+				$this->core_plugin->logger()->log( 'Could not save the card for order ' . $order->get_id() . ', which needs it for later payments.', 'error' );
+			}
 			return;
 		}
 

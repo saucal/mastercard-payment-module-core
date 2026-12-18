@@ -87,7 +87,7 @@ trait Subscriptions {
 		add_filter( 'PAYMENTS_CORE_HOOK_PREFIX_payment_method_data', array( $this, 'maybe_add_display_save_card_notice' ) );
 
 		// Forcefully save the payment method for subscriptions.
-		add_filter( 'PAYMENTS_CORE_HOOK_PREFIX_forced_save_payment_method', array( $this, 'maybe_force_save_method' ) );
+		add_filter( 'PAYMENTS_CORE_HOOK_PREFIX_forced_save_payment_method', array( $this, 'maybe_force_save_method' ), 10, 2 );
 
 		// A plan switch establishes a new agreement, so the customer goes through
 		// the gateway even when the switch costs nothing now.
@@ -767,11 +767,18 @@ trait Subscriptions {
 	/**
 	 * Forcefully save the payment method for subscriptions.
 	 *
-	 * @param bool $force_save Whether to force save the payment method.
+	 * @param bool          $force_save Whether to force save the payment method.
+	 * @param WC_Order|null $order      The order being paid, if any.
 	 * @return bool
 	 */
-	public function maybe_force_save_method( $force_save ) {
+	public function maybe_force_save_method( $force_save, $order = null ) {
 		if ( $this->is_subs_change_payment( false ) ) {
+			return true;
+		}
+
+		// From the order, not only the cart: the request back from 3DS may not see
+		// the cart, above all on a checkout that has just created the account.
+		if ( $order instanceof WC_Order && $this->has_subscription( $order ) ) {
 			return true;
 		}
 
