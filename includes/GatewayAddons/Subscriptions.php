@@ -492,8 +492,8 @@ trait Subscriptions {
 
 
 	/**
-	 * The billing schedule, next payment date and recurring total the order
-	 * leaves the subscription on.
+	 * The billing schedule, next payment and end dates, and recurring total the
+	 * order leaves the subscription on.
 	 *
 	 * For a plan switch these are the new plan's: WooCommerce Subscriptions
 	 * applies a switch only once its order is paid, so while that order is being

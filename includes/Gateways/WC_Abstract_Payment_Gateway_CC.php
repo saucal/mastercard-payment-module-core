@@ -1156,7 +1156,7 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 		if ( ! $payment_token_id ) {
 			if ( $forced_save && $this->is_order( $order ) ) {
 				// A forced save that fails leaves nothing to charge later, and nobody is told.
-				$this->core_plugin->logger()->log( 'Could not save the card for order ' . $order->get_id() . ': its later payments (subscription renewals, pre-order charge) will fail until the customer adds a card for them.', 'error' );
+				$this->core_plugin->logger()->log( 'Could not save the card for order ' . $order->get_id() . ', which needed it saved: its subscription or pre-order keeps any card it had before, or has none to charge later.', 'error' );
 			}
 			return;
 		}
