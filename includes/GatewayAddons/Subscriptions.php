@@ -528,7 +528,7 @@ trait Subscriptions {
 		}
 		// 0 is a real value here: no next payment, or no end.
 		foreach ( array( 'next_payment', 'end' ) as $date ) {
-			if ( isset( $switch['dates']['update'] ) && array_key_exists( $date, $switch['dates']['update'] ) ) {
+			if ( is_array( $switch['dates']['update'] ?? null ) && array_key_exists( $date, $switch['dates']['update'] ) ) {
 				$terms[ $date ] = $switch['dates']['update'][ $date ];
 			}
 		}
@@ -536,7 +536,7 @@ trait Subscriptions {
 		// shortcut: line items only; a switch that also changes shipping or fees
 		// leaves those at the old plan's, until a switch needs that.
 		$total = (float) $terms['total'];
-		foreach ( $switch['switches'] ?? array() as $items ) {
+		foreach ( (array) ( $switch['switches'] ?? array() ) as $items ) {
 			// WC_Order_Factory has no class for a pending switch item, so it is
 			// loaded directly; once applied it is a plain line item, already counted.
 			$added = $this->subscription_line_item( $items['add_line_item'] ?? 0, $subscription );
@@ -574,7 +574,7 @@ trait Subscriptions {
 		} catch ( Exception $e ) {
 			return null;
 		}
-		return $item->get_id() && $item->get_order_id() === $subscription->get_id() ? $item : null;
+		return $item->get_order_id() === $subscription->get_id() ? $item : null;
 	}
 
 	/**
