@@ -57,6 +57,15 @@ export async function getOrder(orderNumber: string): Promise<any> {
   return res.json();
 }
 
+export async function getSubscription(subscriptionId: string): Promise<any> {
+  const res = await fetch(`${BASE_URL}/wp-json/wc/v3/subscriptions/${subscriptionId}`, {
+    headers: wcAuthHeaders(),
+    credentials: 'omit',
+  });
+  if (!res.ok) throw new Error(`getSubscription(${subscriptionId}) failed: ${res.status}`);
+  return res.json();
+}
+
 /** Set meta on an order through the WooCommerce REST API. */
 export async function updateOrderMeta(orderNumber: string, key: string, value: string): Promise<void> {
   const res = await fetch(`${BASE_URL}/wp-json/wc/v3/orders/${orderNumber}`, {

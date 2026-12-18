@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../../fixtures/test';
-import { switchCheckoutMode, configureGateway, getLogs, getProduct, type LogEntry } from '../../helpers/wc-api';
+import { switchCheckoutMode, configureGateway, getLogs, getProduct, getSubscription, type LogEntry } from '../../helpers/wc-api';
 import { frontendLogin } from '../../helpers/wp-login';
 import { checkoutHostedSession, type CheckoutContext } from '../../helpers/flows';
 import { assertCaptureLogTrail, assertAgreementLog, verifySubscription } from '../../helpers/assertions';
@@ -69,12 +69,16 @@ const FREQUENCIES: Record<string, [string, number]> = {
   day: ['DAILY', 1], week: ['WEEKLY', 7], month: ['MONTHLY', 31], year: ['YEARLY', 366],
 };
 
-async function planTerms(variationId: number): Promise<PlanTerms> {
+/**
+ * The amount is the subscription's recurring total once the switch is applied,
+ * not the plan's price, so tax and recurring shipping count as the gateway's do.
+ */
+async function planTerms(variationId: number, subscriptionId: string): Promise<PlanTerms> {
   const product = await getProduct(variationId);
   const meta = (key: string) => product.meta_data?.find((m: any) => m.key === key)?.value;
   const interval = Number(meta('_subscription_period_interval') || 1);
   const [frequency, days] = FREQUENCIES[meta('_subscription_period')] ?? ['OTHER', 366];
-  return { frequency: interval === 1 ? frequency : 'OTHER', maxDays: days * interval, amount: Number(product.price) };
+  return { frequency: interval === 1 ? frequency : 'OTHER', maxDays: days * interval, amount: Number((await getSubscription(subscriptionId)).total) };
 }
 
 /** The variation of the switchable product whose plan is `plan`, or 0. */
@@ -194,7 +198,7 @@ test.describe.serial('Subscription Upgrade', () => {
       agreementType: 'RECURRING',
       storedOnFile: 'TO_BE_STORED',
     });
-    await assertAgreementEstablished(switched, agreementId, await planTerms(config.products.subscriptionPremium));
+    await assertAgreementEstablished(switched, agreementId, await planTerms(config.products.subscriptionPremium, opened.subscriptionId!));
 
     await page.goto(`/my-account/view-subscription/${opened.subscriptionId}/`);
     await expect(page.locator('.woocommerce-MyAccount-content'), 'the subscription is now on the other plan')
@@ -243,7 +247,7 @@ test.describe.serial('Subscription Upgrade', () => {
       agreementType: 'RECURRING',
       storedOnFile: 'TO_BE_STORED',
     });
-    await assertAgreementEstablished(downgraded, agreementId, await planTerms(config.products.subscriptionBasic));
+    await assertAgreementEstablished(downgraded, agreementId, await planTerms(config.products.subscriptionBasic, opened.subscriptionId!));
 
     await page.goto(`/my-account/view-subscription/${opened.subscriptionId}/`);
     await expect(page.locator('.woocommerce-MyAccount-content'), 'the subscription is back on Basic')
@@ -298,7 +302,7 @@ test.describe.serial('Subscription Switch between Billing Periods', () => {
     });
 
     const agreementId = switchAgreementId(opened.subscriptionId!, toMonthly.orderNumber);
-    await assertAgreementEstablished(toMonthly, agreementId, await planTerms(config.products.subscriptionBasic));
+    await assertAgreementEstablished(toMonthly, agreementId, await planTerms(config.products.subscriptionBasic, opened.subscriptionId!));
   });
 
   test('MC-074 - Renewal after the switch to monthly', async ({ adminPage }) => {
@@ -323,6 +327,6 @@ test.describe.serial('Subscription Switch between Billing Periods', () => {
     });
 
     const agreementId = switchAgreementId(opened.subscriptionId!, toYearly.orderNumber);
-    await assertAgreementEstablished(toYearly, agreementId, await planTerms(yearly));
+    await assertAgreementEstablished(toYearly, agreementId, await planTerms(yearly, opened.subscriptionId!));
   });
 });
