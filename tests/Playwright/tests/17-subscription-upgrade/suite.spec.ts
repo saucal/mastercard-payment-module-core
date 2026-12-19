@@ -1,6 +1,9 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../../fixtures/test';
-import { switchCheckoutMode, configureGateway, getLogs, getProduct, getSubscription, type LogEntry } from '../../helpers/wc-api';
+import {
+  switchCheckoutMode, configureGateway, getLogs, getProduct, getSubscription, getCustomerSubscriptions, findCustomerIdByEmail, addSubscriptionItem,
+  type LogEntry,
+} from '../../helpers/wc-api';
 import { frontendLogin } from '../../helpers/wp-login';
 import { checkoutHostedSession, type CheckoutContext } from '../../helpers/flows';
 import { assertCaptureLogTrail, assertAgreementLog, verifySubscription } from '../../helpers/assertions';
@@ -328,5 +331,67 @@ test.describe.serial('Subscription Switch between Billing Periods', () => {
 
     const agreementId = switchAgreementId(opened.subscriptionId!, toYearly.orderNumber);
     await assertAgreementEstablished(toYearly, agreementId, await planTerms(yearly, opened.subscriptionId!));
+  });
+});
+
+/**
+ * A subscription holding two plans - the gateway does not let a checkout open
+ * two, so an admin added the second - one of them switched to another billing
+ * period: WooCommerce Subscriptions moves the switched plan to a new
+ * subscription, and the switch's payment establishes the agreement of that new
+ * one only. The old subscription must keep the agreement it already has, and
+ * the new one must renew under the agreement the switch established; the
+ * switch used to move the old one to an agreement nobody established, and left
+ * the new one on another.
+ */
+test.describe.serial('Subscription Switch of one Plan of Two', () => {
+  let yearly = 0;
+  let baseline: SubscriptionCheckout | undefined;
+  let switched: CheckoutContext | undefined;
+  let newSubscriptionId = '';
+
+  test.beforeAll(async () => {
+    await configureGateway(config, { ...SETTINGS });
+    yearly = await planVariation('Yearly');
+  });
+
+  test('MC-075 - Switching one plan of two to yearly establishes the new subscription\'s agreement', async ({ page, adminPage, emailPage }) => {
+    test.skip(!yearly || !config.products.subscriptionBasic, 'No "Yearly" plan (plan attribute "Yearly", billed yearly) on the Basic product: nothing to switch to.');
+    await switchCheckoutMode('classic');
+    baseline = await checkoutSubscription({ page, adminPage, emailPage }, config, {
+      card: CARD, threeDS: 'always', productId: config.products.subscriptionBasic,
+    });
+    const { ctx: opened, email } = baseline;
+    await addSubscriptionItem(opened.subscriptionId!, config.products.subscription);
+    expect((await getSubscription(opened.subscriptionId!)).line_items?.length, 'one subscription, two plans').toBe(2);
+
+    await switchPlan(page, opened.subscriptionId!, 'Yearly');
+    switched = await checkoutHostedSession(page, config, {
+      checkoutUrl: '/checkout/',
+      billing: { ...billing, email },
+      card: CARD,
+      savedTokenIndex: 1,
+      threeDS: 'maybe',
+    });
+
+    const subscriptions = await getCustomerSubscriptions(await findCustomerIdByEmail(email));
+    const created = subscriptions.find((s: any) => String(s.id) !== opened.subscriptionId);
+    expect(created, 'the switch moved the yearly plan to a new subscription').toBeTruthy();
+    newSubscriptionId = String(created.id);
+    await assertAgreementEstablished(switched, switchAgreementId(newSubscriptionId, switched.orderNumber),
+      await planTerms(yearly, newSubscriptionId));
+  });
+
+  test('MC-075 - The old subscription renews under its own agreement', async ({ adminPage }) => {
+    test.skip(!switched, 'The switch did not run, so there is nothing to renew.');
+    await assertSubscriptionRenews(adminPage, config, baseline!.ctx);
+  });
+
+  test('MC-075 - The new subscription renews under the switch\'s agreement', async ({ adminPage }) => {
+    test.skip(!switched || !newSubscriptionId, 'The switch did not run, so there is nothing to renew.');
+    await assertSubscriptionRenews(adminPage, config, { ...switched!, subscriptionId: newSubscriptionId }, {
+      id: switchAgreementId(newSubscriptionId, switched!.orderNumber),
+      referenceOrderId: switched!.transactionId,
+    });
   });
 });

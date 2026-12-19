@@ -316,6 +316,12 @@ trait Subscriptions {
 	 * After a switch is paid or verified, move the subscription's renewals to
 	 * the agreement it established, and record the old one as superseded.
 	 *
+	 * The payment establishes one agreement, for the subscription the payment
+	 * data was built for (get_subscription_object()). When a switch moves a
+	 * plan of a subscription holding several to a new subscription, that is the
+	 * new one; the old one keeps the agreement it has, which still covers its
+	 * remaining plans.
+	 *
 	 * Superseding it means it is never sent again: renewals use the new
 	 * agreement.id and reference the switch's gateway order. The old one is
 	 * left to expire rather than sent to "Agreement: Cancel Agreement", which
@@ -330,27 +336,42 @@ trait Subscriptions {
 			return;
 		}
 
-		foreach ( wcs_get_subscriptions_for_switch_order( $order ) as $subscription ) {
-			$old_agreement = $this->current_agreement_id( $subscription );
-			$new_agreement = $this->agreement_id_for_order( $subscription, $order );
-			if ( $old_agreement === $new_agreement ) {
-				continue;
-			}
+		$subscription = $this->get_subscription_object( $order );
+		if ( ! $subscription instanceof WC_Subscription ) {
+			return;
+		}
 
-			$subscription->update_meta_data( 'PAYMENTS_CORE_HOOK_PREFIX_agreement_id', $new_agreement );
-			$subscription->update_meta_data( 'PAYMENTS_CORE_HOOK_PREFIX_agreement_reference_order_id', $this->unique_order_id( $order ) );
-			$subscription->save_meta_data();
+		$old_agreement = $this->current_agreement_id( $subscription );
+		$new_agreement = $this->agreement_id_for_order( $subscription, $order );
+		if ( $old_agreement === $new_agreement ) {
+			return;
+		}
 
+		$subscription->update_meta_data( 'PAYMENTS_CORE_HOOK_PREFIX_agreement_id', $new_agreement );
+		$subscription->update_meta_data( 'PAYMENTS_CORE_HOOK_PREFIX_agreement_reference_order_id', $this->unique_order_id( $order ) );
+		$subscription->save_meta_data();
+
+		if ( ! array_key_exists( $subscription->get_id(), wcs_get_subscriptions_for_switch_order( $order ) ) ) {
 			$subscription->add_order_note(
 				sprintf(
-					// translators: 1: old agreement id, 2: new agreement id, 3: order number.
-					__( 'Plan change: payment agreement %1$s replaced by %2$s (order #%3$s). Renewals now use the new agreement; the old one is no longer used.', '__PAYMENTS_CORE_TEXT_DOMAIN__' ),
-					$old_agreement,
+					// translators: 1: agreement id, 2: order number.
+					__( 'Plan change: renewals use payment agreement %1$s, established by order #%2$s.', '__PAYMENTS_CORE_TEXT_DOMAIN__' ),
 					$new_agreement,
 					$order->get_order_number()
 				)
 			);
+			return;
 		}
+
+		$subscription->add_order_note(
+			sprintf(
+				// translators: 1: old agreement id, 2: new agreement id, 3: order number.
+				__( 'Plan change: payment agreement %1$s replaced by %2$s (order #%3$s). Renewals now use the new agreement; the old one is no longer used.', '__PAYMENTS_CORE_TEXT_DOMAIN__' ),
+				$old_agreement,
+				$new_agreement,
+				$order->get_order_number()
+			)
+		);
 	}
 
 
