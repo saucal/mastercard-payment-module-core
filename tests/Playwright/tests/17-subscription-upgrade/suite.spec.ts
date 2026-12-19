@@ -6,6 +6,8 @@ import {
 } from '../../helpers/wc-api';
 import { frontendLogin } from '../../helpers/wp-login';
 import { checkoutHostedSession, type CheckoutContext } from '../../helpers/flows';
+import { handle3DSChallenge } from '../../helpers/three-ds';
+import { waitForCheckoutSettled, clickPlaceOrder, getCheckoutError } from '../../helpers/checkout';
 import { assertCaptureLogTrail, assertAgreementLog, verifySubscription } from '../../helpers/assertions';
 import {
   assertSubscriptionProduct,
@@ -39,6 +41,9 @@ import { billing } from '../../fixtures/billing';
  * MC-074 also needs a third variation on the same variable product, its "plan"
  * attribute set to exactly "Yearly" and billed every 1 year; without it MC-074
  * skips.
+ *
+ * MC-076 needs a fourth variation, plan "Free", billed monthly at $0; without
+ * it MC-076 skips.
  *
  * MC-075 needs that Yearly plan too, and PRODUCT_SUBSCRIPTION (the plain
  * subscription product) billed every 1 month like Basic, so the two plans renew
@@ -402,5 +407,43 @@ test.describe.serial('Subscription Switch of one Plan of Two', () => {
       id: switchAgreementId(newSubscriptionId, switched!.orderNumber),
       referenceOrderId: switched!.transactionId,
     });
+  });
+});
+
+/**
+ * A switch to a plan that costs nothing, now or at renewal: the switch still
+ * goes through the gateway (every switch establishes an agreement), now at the
+ * new recurring amount, 0, so payer authentication and the VERIFY carry 0
+ * instead of the old plan's total. The gateway accepts both, and the
+ * subscription must end up on the free plan.
+ */
+test.describe.serial('Subscription Switch to a Free Plan', () => {
+  let free = 0;
+
+  test.beforeAll(async () => {
+    await configureGateway(config, { ...SETTINGS });
+    free = await planVariation('Free');
+  });
+
+  test('MC-076 - Switching to a free plan completes at $0', async ({ page, adminPage, emailPage }) => {
+    test.skip(!free || !config.products.subscriptionBasic, 'No "Free" plan (plan attribute "Free", $0 a month) on the Basic product: nothing to switch to.');
+    await switchCheckoutMode('classic');
+    const { ctx: opened } = await checkoutSubscription({ page, adminPage, emailPage }, config, {
+      card: CARD, threeDS: 'always', productId: config.products.subscriptionBasic,
+    });
+
+    await switchPlan(page, opened.subscriptionId!, 'Free');
+    await page.goto('/checkout/');
+    await page.waitForLoadState('load');
+    await waitForCheckoutSettled(page);
+    await clickPlaceOrder(page);
+    await handle3DSChallenge(page, { urlPattern: /order-received/ }).catch(() => {});
+    await page.waitForURL(/order-received/, { timeout: 60000 })
+      .catch(async () => { throw new Error(`the free switch did not complete: ${await getCheckoutError(page)}`); });
+
+    const switched = await getSubscription(opened.subscriptionId!);
+    expect(switched.status, 'the subscription stays active').toBe('active');
+    expect(switched.line_items?.map((i: any) => i.variation_id), 'on the free plan').toEqual([free]);
+    expect(Number(switched.total), 'renewing at nothing').toBe(0);
   });
 });
