@@ -1157,7 +1157,7 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 			if ( $forced_save && $this->is_order( $order ) ) {
 				// Logged and noted on the order: the merchant otherwise learns of it only when a later charge fails.
 				$this->core_plugin->logger()->log( 'Could not save the card for order ' . $order->get_id() . ', which needed it saved: its subscription or pre-order may have no card this gateway can charge later.', 'error' );
-				$order->add_order_note( __( 'The card could not be saved for future payments. Check that the subscription or pre-order still has a card this payment method can charge; if not, ask the customer to add one.', '__PAYMENTS_CORE_TEXT_DOMAIN__' ) );
+				$order->add_order_note( __( 'The card could not be saved for future payments. Check that the subscription or pre-order has a card this payment method can charge; if not, ask the customer to add one.', '__PAYMENTS_CORE_TEXT_DOMAIN__' ) );
 			}
 			return;
 		}
