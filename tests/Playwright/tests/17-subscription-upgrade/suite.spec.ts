@@ -122,7 +122,7 @@ async function assertAgreementEstablished(ctx: CheckoutContext, agreementId: str
   if (!plan) return;
 
   expect(agreement?.paymentFrequency, 'the new plan\'s frequency').toBe(plan.frequency);
-  expect(agreement!.minimumDaysBetweenPayments!, 'no longer than the new plan\'s shortest cycle (a February month)')
+  expect(agreement!.minimumDaysBetweenPayments!, 'no longer than the new plan\'s shortest cycle (28 days a month, 365 a year)')
     .toBeLessThanOrEqual(plan.maxDays);
   const verify = logs.find((l) => l.request?.body?.apiOperation === 'VERIFY'
     && l.request?.body?.agreement?.id === agreementId);

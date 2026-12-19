@@ -504,8 +504,8 @@ trait Subscriptions {
 		$now       = time();
 		$time_diff = $next_payment_date - $now;
 
-		// Payments after the next one are at least the shortest cycle apart (a
-		// February month), and a switch can push the next one further out.
+		// Payments after the next one are at least the shortest cycle apart (28
+		// days a month, 365 a year), and a switch can push the next one further out.
 		$shortest_cycle = array(
 			'day'   => 1,
 			'week'  => 7,
