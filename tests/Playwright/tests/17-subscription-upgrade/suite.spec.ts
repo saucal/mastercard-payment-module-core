@@ -24,7 +24,8 @@ import { billing } from '../../fixtures/billing';
  * A plan switch is the customer agreeing to new terms, so it establishes a new
  * agreement - one payment, one 3DS challenge, like the first checkout - and the
  * renewals after it run under that agreement, referencing the switch's gateway
- * order. The old agreement is never sent again.
+ * order. The old agreement is never sent again for that subscription (MC-075:
+ * one that keeps other plans keeps its agreement).
  *
  * Opening an agreement is TO_BE_STORED even though the saved card is reused:
  * the gateway reads storedOnFile per agreement, and rejects STORED with an
