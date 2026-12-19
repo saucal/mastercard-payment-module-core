@@ -38,6 +38,10 @@ import { billing } from '../../fixtures/billing';
  * MC-074 also needs a third variation on the same variable product, its "plan"
  * attribute set to exactly "Yearly" and billed every 1 year; without it MC-074
  * skips.
+ *
+ * MC-075 needs that Yearly plan too, and PRODUCT_SUBSCRIPTION (the plain
+ * subscription product) billed every 1 month like Basic, so the two plans renew
+ * together until the switch; without either it skips.
  */
 
 /**
@@ -357,6 +361,10 @@ test.describe.serial('Subscription Switch of one Plan of Two', () => {
 
   test('MC-075 - Switching one plan of two to yearly establishes the new subscription\'s agreement', async ({ page, adminPage, emailPage }) => {
     test.skip(!yearly || !config.products.subscriptionBasic, 'No "Yearly" plan (plan attribute "Yearly", billed yearly) on the Basic product: nothing to switch to.');
+    const second = await getProduct(config.products.subscription).catch(() => undefined);
+    const secondMeta = (key: string) => second?.meta_data?.find((m: any) => m.key === key)?.value;
+    test.skip(secondMeta('_subscription_period') !== 'month' || Number(secondMeta('_subscription_period_interval') || 1) !== 1,
+      'PRODUCT_SUBSCRIPTION is not billed every 1 month like Basic, so the two plans would not renew together.');
     await switchCheckoutMode('classic');
     baseline = await checkoutSubscription({ page, adminPage, emailPage }, config, {
       card: CARD, threeDS: 'always', productId: config.products.subscriptionBasic,
