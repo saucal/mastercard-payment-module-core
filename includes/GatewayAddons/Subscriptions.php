@@ -314,13 +314,14 @@ trait Subscriptions {
 
 	/**
 	 * After a switch is paid or verified, move the subscription's renewals to
-	 * the agreement it established, and record the old one as superseded.
+	 * the agreement it established.
 	 *
 	 * The payment establishes one agreement, for the subscription the payment
 	 * data was built for (get_subscription_object()). When a switch moves a
 	 * plan of a subscription holding several to a new subscription, that is the
-	 * new one; the old one keeps the agreement it has, which still covers its
-	 * remaining plans.
+	 * new one; the old one keeps the agreement it has, as this payment
+	 * established none for it. For a plain switch it is the switched
+	 * subscription, whose old agreement is superseded.
 	 *
 	 * Superseding it means it is never sent again: renewals use the new
 	 * agreement.id and reference the switch's gateway order. The old one is
