@@ -73,11 +73,11 @@ function switchAgreementId(subscriptionId: string, switchOrderNumber: string): s
   return `${subscriptionAgreementId(config.paymentMethodSlug, subscriptionId)}-switch-${switchOrderNumber}`;
 }
 
-/** The terms a plan's agreement must carry: its frequency, longest gap and recurring amount. */
+/** The terms a plan's agreement must carry: its frequency, shortest cycle and recurring amount. */
 interface PlanTerms { frequency: string; maxDays: number; amount: number }
 
 const FREQUENCIES: Record<string, [string, number]> = {
-  day: ['DAILY', 1], week: ['WEEKLY', 7], month: ['MONTHLY', 31], year: ['YEARLY', 366],
+  day: ['DAILY', 1], week: ['WEEKLY', 7], month: ['MONTHLY', 28], year: ['YEARLY', 365],
 };
 
 /**
@@ -122,7 +122,7 @@ async function assertAgreementEstablished(ctx: CheckoutContext, agreementId: str
   if (!plan) return;
 
   expect(agreement?.paymentFrequency, 'the new plan\'s frequency').toBe(plan.frequency);
-  expect(agreement!.minimumDaysBetweenPayments!, 'no longer than one of the new plan\'s cycles')
+  expect(agreement!.minimumDaysBetweenPayments!, 'no longer than the new plan\'s shortest cycle (a February month)')
     .toBeLessThanOrEqual(plan.maxDays);
   const verify = logs.find((l) => l.request?.body?.apiOperation === 'VERIFY'
     && l.request?.body?.agreement?.id === agreementId);
