@@ -6,8 +6,6 @@ import {
 } from '../../helpers/wc-api';
 import { frontendLogin } from '../../helpers/wp-login';
 import { checkoutHostedSession, type CheckoutContext } from '../../helpers/flows';
-import { handle3DSChallenge } from '../../helpers/three-ds';
-import { waitForCheckoutSettled, clickPlaceOrder, getCheckoutError } from '../../helpers/checkout';
 import { assertCaptureLogTrail, assertAgreementLog, verifySubscription } from '../../helpers/assertions';
 import {
   assertSubscriptionProduct,
@@ -412,10 +410,10 @@ test.describe.serial('Subscription Switch of one Plan of Two', () => {
 
 /**
  * A switch to a plan that costs nothing, now or at renewal: the switch still
- * goes through the gateway (every switch establishes an agreement), now at the
- * new recurring amount, 0, so payer authentication and the VERIFY carry 0
- * instead of the old plan's total. The gateway accepts both, and the
- * subscription must end up on the free plan.
+ * goes through the gateway (every switch establishes an agreement, through
+ * payer authentication), and its VERIFY is at the new recurring amount, 0, not
+ * the old plan's total. The gateway accepts it, and the subscription must end
+ * up on the free plan.
  */
 test.describe.serial('Subscription Switch to a Free Plan', () => {
   let free = 0;
@@ -428,18 +426,33 @@ test.describe.serial('Subscription Switch to a Free Plan', () => {
   test('MC-076 - Switching to a free plan completes at $0', async ({ page, adminPage, emailPage }) => {
     test.skip(!free || !config.products.subscriptionBasic, 'No "Free" plan (plan attribute "Free", $0 a month) on the Basic product: nothing to switch to.');
     await switchCheckoutMode('classic');
-    const { ctx: opened } = await checkoutSubscription({ page, adminPage, emailPage }, config, {
+    const { ctx: opened, email } = await checkoutSubscription({ page, adminPage, emailPage }, config, {
       card: CARD, threeDS: 'always', productId: config.products.subscriptionBasic,
     });
 
     await switchPlan(page, opened.subscriptionId!, 'Free');
-    await page.goto('/checkout/');
-    await page.waitForLoadState('load');
-    await waitForCheckoutSettled(page);
-    await clickPlaceOrder(page);
-    await handle3DSChallenge(page, { urlPattern: /order-received/ }).catch(() => {});
-    await page.waitForURL(/order-received/, { timeout: 60000 })
-      .catch(async () => { throw new Error(`the free switch did not complete: ${await getCheckoutError(page)}`); });
+    const freeSwitch = await checkoutHostedSession(page, config, {
+      checkoutUrl: '/checkout/',
+      billing: { ...billing, email },
+      card: CARD,
+      savedTokenIndex: 1,
+      threeDS: 'maybe',
+    });
+
+    // Through the gateway, under the switch's agreement, at 0 - not the old plan's total.
+    const agreementId = switchAgreementId(opened.subscriptionId!, freeSwitch.orderNumber);
+    await assertAgreementLog({
+      payDate: freeSwitch.payDate,
+      logOffset: freeSwitch.logOffset,
+      transactionId: freeSwitch.transactionId,
+      apiOperation: 'VERIFY',
+      agreementId,
+      agreementType: 'RECURRING',
+      storedOnFile: 'TO_BE_STORED',
+    });
+    const terms = await planTerms(free, opened.subscriptionId!);
+    expect(terms.amount, 'the free plan renews at nothing').toBe(0);
+    await assertAgreementEstablished(freeSwitch, agreementId, terms);
 
     const switched = await getSubscription(opened.subscriptionId!);
     expect(switched.status, 'the subscription stays active').toBe('active');
