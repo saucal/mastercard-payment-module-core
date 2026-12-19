@@ -57,6 +57,36 @@ export async function getOrder(orderNumber: string): Promise<any> {
   return res.json();
 }
 
+export async function getSubscription(subscriptionId: string): Promise<any> {
+  const res = await fetch(`${BASE_URL}/wp-json/wc/v3/subscriptions/${subscriptionId}`, {
+    headers: wcAuthHeaders(),
+    credentials: 'omit',
+  });
+  if (!res.ok) throw new Error(`getSubscription(${subscriptionId}) failed: ${res.status}`);
+  return res.json();
+}
+
+/** Add a product to a subscription, as an admin editing it would. */
+export async function addSubscriptionItem(subscriptionId: string, productId: number): Promise<void> {
+  const res = await fetch(`${BASE_URL}/wp-json/wc/v3/subscriptions/${subscriptionId}`, {
+    method: 'PUT',
+    headers: wcAuthHeaders(),
+    credentials: 'omit',
+    body: JSON.stringify({ line_items: [{ product_id: productId, quantity: 1 }] }),
+  });
+  if (!res.ok) throw new Error(`addSubscriptionItem(${subscriptionId}, ${productId}) failed: ${res.status} ${await res.text()}`);
+}
+
+/** A customer's subscriptions, oldest first. */
+export async function getCustomerSubscriptions(customerId: number): Promise<any[]> {
+  const res = await fetch(`${BASE_URL}/wp-json/wc/v3/subscriptions?customer=${customerId}&orderby=id&order=asc&per_page=20`, {
+    headers: wcAuthHeaders(),
+    credentials: 'omit',
+  });
+  if (!res.ok) throw new Error(`getCustomerSubscriptions(${customerId}) failed: ${res.status}`);
+  return res.json();
+}
+
 /** Set meta on an order through the WooCommerce REST API. */
 export async function updateOrderMeta(orderNumber: string, key: string, value: string): Promise<void> {
   const res = await fetch(`${BASE_URL}/wp-json/wc/v3/orders/${orderNumber}`, {

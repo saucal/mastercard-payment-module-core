@@ -11,6 +11,8 @@ namespace GatewayPaymentCore\GatewayAddons;
 
 use Exception;
 use WC_Order;
+use WC_Data_Store;
+use WC_Order_Item_Pending_Switch;
 use WC_Payment_Token_CC;
 use WC_Subscription;
 use WC_Subscriptions_Cart;
@@ -87,7 +89,7 @@ trait Subscriptions {
 		add_filter( 'PAYMENTS_CORE_HOOK_PREFIX_payment_method_data', array( $this, 'maybe_add_display_save_card_notice' ) );
 
 		// Forcefully save the payment method for subscriptions.
-		add_filter( 'PAYMENTS_CORE_HOOK_PREFIX_forced_save_payment_method', array( $this, 'maybe_force_save_method' ) );
+		add_filter( 'PAYMENTS_CORE_HOOK_PREFIX_forced_save_payment_method', array( $this, 'maybe_force_save_method' ), 10, 2 );
 
 		// A plan switch establishes a new agreement, so the customer goes through
 		// the gateway even when the switch costs nothing now.
@@ -158,7 +160,7 @@ trait Subscriptions {
 		// nothing, and the gateway rejects one that does not match its 3DS
 		// authentication.
 		if ( 'VERIFY' === $api_operation && $this->is_switch_order( $order ) ) {
-			$payment_data['order']['amount'] = $subscription->get_total( 'edit' );
+			$payment_data['order']['amount'] = $this->plan_terms( $subscription, $order )['total'];
 		}
 
 		return array_merge(
@@ -232,7 +234,7 @@ trait Subscriptions {
 		if ( ! isset( $payment_data['order'] ) || ! is_array( $payment_data['order'] ) ) {
 			$payment_data['order'] = array();
 		}
-		$payment_data['order']['amount'] = $subscription->get_total( 'edit' );
+		$payment_data['order']['amount'] = $this->plan_terms( $subscription, $order )['total'];
 
 		return $payment_data;
 	}
@@ -312,7 +314,14 @@ trait Subscriptions {
 
 	/**
 	 * After a switch is paid or verified, move the subscription's renewals to
-	 * the agreement it established, and record the old one as superseded.
+	 * the agreement it established.
+	 *
+	 * The payment establishes one agreement, for the subscription the payment
+	 * data was built for (get_subscription_object()). When a switch moves a
+	 * plan of a subscription holding several to a new subscription, that is the
+	 * new one; the old one keeps the agreement it has, as this payment
+	 * established none for it. For a plain switch it is the switched
+	 * subscription, whose old agreement is superseded.
 	 *
 	 * Superseding it means it is never sent again: renewals use the new
 	 * agreement.id and reference the switch's gateway order. The old one is
@@ -328,27 +337,42 @@ trait Subscriptions {
 			return;
 		}
 
-		foreach ( wcs_get_subscriptions_for_switch_order( $order ) as $subscription ) {
-			$old_agreement = $this->current_agreement_id( $subscription );
-			$new_agreement = $this->agreement_id_for_order( $subscription, $order );
-			if ( $old_agreement === $new_agreement ) {
-				continue;
-			}
+		$subscription = $this->get_subscription_object( $order );
+		if ( ! $subscription instanceof WC_Subscription ) {
+			return;
+		}
 
-			$subscription->update_meta_data( 'PAYMENTS_CORE_HOOK_PREFIX_agreement_id', $new_agreement );
-			$subscription->update_meta_data( 'PAYMENTS_CORE_HOOK_PREFIX_agreement_reference_order_id', $this->unique_order_id( $order ) );
-			$subscription->save_meta_data();
+		$old_agreement = $this->current_agreement_id( $subscription );
+		$new_agreement = $this->agreement_id_for_order( $subscription, $order );
+		if ( $old_agreement === $new_agreement ) {
+			return;
+		}
 
+		$subscription->update_meta_data( 'PAYMENTS_CORE_HOOK_PREFIX_agreement_id', $new_agreement );
+		$subscription->update_meta_data( 'PAYMENTS_CORE_HOOK_PREFIX_agreement_reference_order_id', $this->unique_order_id( $order ) );
+		$subscription->save_meta_data();
+
+		if ( ! array_key_exists( $subscription->get_id(), wcs_get_subscriptions_for_switch_order( $order ) ) ) {
 			$subscription->add_order_note(
 				sprintf(
-					// translators: 1: old agreement id, 2: new agreement id, 3: order number.
-					__( 'Plan change: payment agreement %1$s replaced by %2$s (order #%3$s). Renewals now use the new agreement; the old one is no longer used.', '__PAYMENTS_CORE_TEXT_DOMAIN__' ),
-					$old_agreement,
+					// translators: 1: agreement id, 2: order number.
+					__( 'Plan change: renewals use payment agreement %1$s, established by order #%2$s.', '__PAYMENTS_CORE_TEXT_DOMAIN__' ),
 					$new_agreement,
 					$order->get_order_number()
 				)
 			);
+			return;
 		}
+
+		$subscription->add_order_note(
+			sprintf(
+				// translators: 1: old agreement id, 2: new agreement id, 3: order number.
+				__( 'Plan change: payment agreement %1$s replaced by %2$s (order #%3$s). Renewals now use the new agreement; the old one is no longer used.', '__PAYMENTS_CORE_TEXT_DOMAIN__' ),
+				$old_agreement,
+				$new_agreement,
+				$order->get_order_number()
+			)
+		);
 	}
 
 
@@ -418,19 +442,19 @@ trait Subscriptions {
 		 * value). See agreement_expiry_date(). Callers array_filter() this array,
 		 * so an empty string omits the field.
 		 */
-		$end_date = $subscription->get_date( 'end' );
+		$end_date = $this->plan_terms( $subscription, $order )['end'];
 
 		return array(
 			'type'                       => 'RECURRING',
 			'amountVariability'          => 'FIXED',
 			'id'                         => $this->agreement_id_for_order( $subscription, $order ),
-			'paymentFrequency'           => $this->formatted_subscription_period( $subscription ),
+			'paymentFrequency'           => $this->formatted_subscription_period( $subscription, $order ),
 			'startDate'                  => gmdate( 'Y-m-d' ),
 			'expiryDate'                 => $this->agreement_expiry_date( $end_date, $establishing ),
 			// max(1): array_filter() below drops a 0, and a dropped value fails the
 			// same validation as omitting it — which would bite whenever the next
 			// payment is less than a day away.
-			'minimumDaysBetweenPayments' => $establishing ? max( 1, $this->calculate_min_days_between_payments( $subscription ) ) : '',
+			'minimumDaysBetweenPayments' => $establishing ? max( 1, $this->calculate_min_days_between_payments( $subscription, $order ) ) : '',
 		);
 	}
 
@@ -457,14 +481,16 @@ trait Subscriptions {
 	 * Calculate minimum days between payments.
 	 *
 	 * @param WC_Subscription $subscription Subscription object.
+	 * @param WC_Order|null   $order        The order being paid, if any.
 	 * @return int
 	 */
-	protected function calculate_min_days_between_payments( $subscription ) {
+	protected function calculate_min_days_between_payments( $subscription, $order = null ) {
 		if ( ! $subscription instanceof WC_Subscription ) {
 			return 1;
 		}
 
-		$next_payment_date = $subscription->get_date( 'next_payment' );
+		$terms             = $this->plan_terms( $subscription, $order );
+		$next_payment_date = $terms['next_payment'];
 
 		if ( empty( $next_payment_date ) ) {
 			return 1;
@@ -475,11 +501,110 @@ trait Subscriptions {
 			return 1;
 		}
 
-		$time_diff = $next_payment_date - time();
+		$now       = time();
+		$time_diff = $next_payment_date - $now;
+
+		// Payments after the next one are at least the shortest cycle apart (28
+		// days a month, 365 a year), and a switch can push the next one further out.
+		$shortest_cycle = array(
+			'day'   => 1,
+			'week'  => 7,
+			'month' => 28,
+			'year'  => 365,
+		);
+		if ( $terms['interval'] > 0 && isset( $shortest_cycle[ $terms['period'] ] ) ) {
+			$time_diff = min( $time_diff, $terms['interval'] * $shortest_cycle[ $terms['period'] ] * DAY_IN_SECONDS );
+		}
 
 		return (int) ceil( $time_diff / DAY_IN_SECONDS );
 	}
 
+
+	/**
+	 * The billing schedule, next payment and end dates, and recurring total the
+	 * order leaves the subscription on.
+	 *
+	 * For a plan switch these are the new plan's: WooCommerce Subscriptions
+	 * applies a switch only once its order is paid, so while that order is being
+	 * paid the subscription still holds the old plan. The new plan waits in the
+	 * order's switch data and in a pending line item on the subscription.
+	 *
+	 * @param WC_Subscription $subscription Subscription object.
+	 * @param WC_Order|null   $order        The order being paid, if any.
+	 * @return array{period: string, interval: int, next_payment: string|int, end: string|int, total: string}
+	 */
+	protected function plan_terms( $subscription, $order = null ) {
+		$terms = array(
+			'period'       => $subscription->get_billing_period(),
+			'interval'     => (int) $subscription->get_billing_interval(),
+			'next_payment' => $subscription->get_date( 'next_payment' ),
+			'end'          => $subscription->get_date( 'end' ),
+			'total'        => $subscription->get_total( 'edit' ),
+		);
+
+		if ( ! $this->is_switch_order( $order ) ) {
+			return $terms;
+		}
+
+		$switch_data = $order->get_meta( '_subscription_switch_data' );
+		$switch      = is_array( $switch_data ) ? ( $switch_data[ $subscription->get_id() ] ?? array() ) : array();
+
+		if ( ! empty( $switch['billing_schedule']['_billing_period'] ) ) {
+			$terms['period'] = $switch['billing_schedule']['_billing_period'];
+		}
+		if ( ! empty( $switch['billing_schedule']['_billing_interval'] ) ) {
+			$terms['interval'] = (int) $switch['billing_schedule']['_billing_interval'];
+		}
+		// 0 is a real value here: no next payment, or no end.
+		foreach ( array( 'next_payment', 'end' ) as $date ) {
+			if ( is_array( $switch['dates']['update'] ?? null ) && array_key_exists( $date, $switch['dates']['update'] ) ) {
+				$terms[ $date ] = $switch['dates']['update'][ $date ];
+			}
+		}
+
+		// shortcut: line items only; a switch that also changes shipping or fees
+		// leaves those at the old plan's, until a switch needs that.
+		$total = (float) $terms['total'];
+		foreach ( (array) ( $switch['switches'] ?? array() ) as $items ) {
+			// WC_Order_Factory has no class for a pending switch item, so it is
+			// loaded directly; once applied it is a plain line item, already counted.
+			$added = $this->subscription_line_item( $items['add_line_item'] ?? 0, $subscription );
+			// get_type() is fixed by the class, so the stored type is read instead.
+			if ( ! $added || 'line_item_pending_switch' !== WC_Data_Store::load( 'order-item' )->get_order_item_type( $added->get_id() ) ) {
+				continue;
+			}
+			$total += (float) $added->get_total() + (float) $added->get_total_tax();
+
+			$removed = $this->subscription_line_item( $items['remove_line_item'] ?? 0, $subscription );
+			if ( $removed ) {
+				$total -= (float) $removed->get_total() + (float) $removed->get_total_tax();
+			}
+		}
+		$terms['total'] = wc_format_decimal( max( 0, $total ), wc_get_price_decimals() );
+
+		return $terms;
+	}
+
+
+	/**
+	 * A product line item of the subscription, pending switch ones included.
+	 *
+	 * @param int             $item_id      Order item ID.
+	 * @param WC_Subscription $subscription Subscription object.
+	 * @return WC_Order_Item_Pending_Switch|null
+	 */
+	protected function subscription_line_item( $item_id, $subscription ) {
+		if ( ! $item_id || ! class_exists( 'WC_Order_Item_Pending_Switch' ) ) {
+			return null;
+		}
+		try {
+			// Its data store reads any product line item, whatever its type.
+			$item = new WC_Order_Item_Pending_Switch( $item_id );
+		} catch ( Exception $e ) {
+			return null;
+		}
+		return $item->get_order_id() === $subscription->get_id() ? $item : null;
+	}
 
 	/**
 	 * Check if the order has a subscription.
@@ -554,20 +679,21 @@ trait Subscriptions {
 	 * Format the subscription period for the payment request.
 	 *
 	 * @param WC_Subscription $subscription Subscription object.
+	 * @param WC_Order|null   $order        The order being paid, if any.
 	 * @return string
 	 */
-	protected function formatted_subscription_period( $subscription ) {
+	protected function formatted_subscription_period( $subscription, $order = null ) {
 		if ( ! $subscription instanceof WC_Subscription ) {
 			return 'OTHER';
 		}
 
-		$interval = $subscription->get_billing_interval();
+		$terms = $this->plan_terms( $subscription, $order );
 
-		if ( 1 !== (int) $interval ) {
+		if ( 1 !== (int) $terms['interval'] ) {
 			return 'OTHER';
 		}
 
-		$period = $subscription->get_billing_period();
+		$period = $terms['period'];
 
 		switch ( $period ) {
 			case 'day':
@@ -685,11 +811,18 @@ trait Subscriptions {
 	/**
 	 * Forcefully save the payment method for subscriptions.
 	 *
-	 * @param bool $force_save Whether to force save the payment method.
+	 * @param bool          $force_save Whether to force save the payment method.
+	 * @param WC_Order|null $order      The order being paid, if any.
 	 * @return bool
 	 */
-	public function maybe_force_save_method( $force_save ) {
+	public function maybe_force_save_method( $force_save, $order = null ) {
 		if ( $this->is_subs_change_payment( false ) ) {
+			return true;
+		}
+
+		// From the order, not only the cart: the request back from 3DS may not see
+		// the cart, above all on a checkout that has just created the account.
+		if ( $order instanceof WC_Order && $this->has_subscription( $order ) ) {
 			return true;
 		}
 
@@ -929,13 +1062,12 @@ trait Subscriptions {
 			return $payment_data;
 		}
 
-		$payment_data['authentication']['redirectResponseUrl'] = wp_nonce_url(
-			add_query_arg(
-				array(
-					'change_payment_method' => 1,
-				),
-				$payment_data['authentication']['redirectResponseUrl']
-			)
+		// Not wp_nonce_url(): it HTML-escapes the separators, and the gateway sends the
+		// payer back to `&amp;nonce=`, so the return's own nonce is lost.
+		$payment_data['authentication']['redirectResponseUrl'] = add_query_arg(
+			'change_payment_method',
+			1,
+			$payment_data['authentication']['redirectResponseUrl']
 		);
 
 		return $payment_data;
@@ -1022,7 +1154,9 @@ trait Subscriptions {
 	 * @return bool
 	 */
 	public function maybe_hide_capture_meta_box_subscription( $add_meta_box, $order ) {
-		if ( $this->has_subscription( $order ) ) {
+		// A renewal can wait for capture under Authorize Only; the box itself still
+		// shows only when there is something to capture.
+		if ( $this->has_subscription( $order ) && ! $this->is_payer_paid_renewal( $order ) ) {
 			return false;
 		}
 

@@ -6,6 +6,8 @@ import {
   assertCaptureLogTrail,
   assertAgreementLog,
   verifySubscription,
+  assertCaptureFormVisible,
+  assertOrderStatus,
 } from '../../helpers/assertions';
 import {
   assertSubscriptionProduct,
@@ -17,6 +19,7 @@ import {
 import { selectGatewayOnAddPaymentMethod } from '../../helpers/my-account';
 import { fillHostedSessionCC } from '../../helpers/hosted-session';
 import { waitForUnblock } from '../../helpers/block-ui';
+import { navigateToOrder, capturePayment } from '../../helpers/admin-orders';
 import { handle3DSChallenge } from '../../helpers/three-ds';
 import config from '../../plugin-config';
 import { cards } from '../../fixtures/cards';
@@ -34,7 +37,7 @@ import { billing } from '../../fixtures/billing';
  * disturb the agreement the automatic one depends on.
  *
  * Needs WooCommerce Subscriptions "Accept Early Renewal Payments" on; without it
- * there is no "Renew now" link and MC-065 skips.
+ * there is no "Renew now" link and MC-065 and MC-073 skip.
  */
 
 const SETTINGS = {
@@ -270,5 +273,105 @@ test.describe.serial('Subscription Manual Renewal', () => {
     const pay = renewalLogs.find((l) => l.request?.body?.apiOperation === 'PAY'
       && l.request?.body?.transaction?.source === 'MERCHANT');
     expect(pay?.request?.body?.sourceOfFunds?.token, 'the renewal charges the new card').toBe(newToken);
+  });
+});
+
+// === MC-072: Change payment method to a new card that asks for a 3DS challenge ===
+
+test.describe.serial('Subscription Change Payment with 3DS Challenge', () => {
+  test('MC-072 - Change to a new card through a 3DS challenge', async ({ page, adminPage, emailPage }) => {
+    /**
+     * MC-071 changes to a saved frictionless card, so the customer never leaves
+     * the site. A challenge sends them to the ACS and back through the 3DS
+     * return URL; that URL once carried HTML-escaped separators (`&amp;`), so
+     * the return lost its nonce and failed with "Nonce verification is missing
+     * or invalid." (ClickUp 1dfmcez639h).
+     */
+    await switchCheckoutMode('classic');
+    await configureGateway(config, { ...SETTINGS });
+    const { ctx: opened, email, password } = await checkoutSubscription(
+      { page, adminPage, emailPage }, config, { card: cards.visaChallenge, threeDS: 'always' },
+    );
+
+    await frontendLogin(page, email, password);
+    await page.goto(`/my-account/view-subscription/${opened.subscriptionId}/`);
+    await page.locator('a.change_payment_method').first().click();
+    await page.waitForLoadState('load');
+
+    const payDate = new Date().toISOString().slice(0, 19);
+    const logOffset = await getLogEntryCount(payDate);
+
+    await page.locator(`label[for="payment_method_${config.paymentMethodSlug}"]`).click().catch(() => {});
+    await page.locator(`#wc-${config.paymentMethodSlug}-payment-token-new`).check();
+    await waitForUnblock(page);
+    await fillHostedSessionCC(page, cards.mastercard3, config);
+    await page.locator('#place_order').click();
+    await handle3DSChallenge(page, { urlPattern: /view-subscription|my-account|cart/ });
+    await page.waitForURL(/view-subscription/, { timeout: 60000 });
+    await expect(page.locator('.woocommerce-message, .wc-block-components-notice-banner.is-success'))
+      .toContainText(/Payment method updated/i);
+
+    const changeLogs: LogEntry[] = (await getLogs(payDate, '', logOffset)).logs[0]?.content ?? [];
+    const verify = changeLogs.find((l) => l.request?.body?.apiOperation === 'VERIFY'
+      && l.response?.body?.result === 'SUCCESS');
+    expect(verify, 'the change is verified at the gateway').toBeTruthy();
+    expect(verify!.request.body.agreement?.id, 'under the subscription agreement')
+      .toBe(subscriptionAgreementId(config.paymentMethodSlug, opened.subscriptionId!));
+    expect(verify!.response.body.sourceOfFunds?.provided?.card?.number, 'the new card')
+      .toContain(cards.mastercard3.number.slice(-4));
+
+    // The notice shows even if saving the card failed; the renewal proves it was saved.
+    const renewalDate = new Date().toISOString().slice(0, 19);
+    const renewalOffset = await getLogEntryCount(renewalDate);
+    await assertSubscriptionRenews(adminPage, config, opened);
+    const renewalLogs: LogEntry[] = (await getLogs(renewalDate, '', renewalOffset)).logs[0]?.content ?? [];
+    const pay = renewalLogs.find((l) => l.request?.body?.apiOperation === 'PAY'
+      && l.request?.body?.transaction?.source === 'MERCHANT');
+    expect(pay?.response?.body?.sourceOfFunds?.provided?.card?.number, 'the renewal charges the new card')
+      .toContain(cards.mastercard3.number.slice(-4));
+  });
+});
+
+// === MC-073: An early renewal under Authorize Only can be captured ===
+
+test.describe.serial('Subscription Early Renewal under Authorize Only', () => {
+  test('MC-073 - Capture an authorized early renewal from the order page', async ({ page, adminPage, emailPage }) => {
+    /**
+     * A renewal the customer pays follows Payment Capture, so under Authorize
+     * Only it is authorized and waits on hold. The Payment Actions box is the
+     * only way to capture it, and it was hidden on every subscription order,
+     * renewals included (ClickUp 1dfmcez67b7).
+     */
+    await switchCheckoutMode('classic');
+    await configureGateway(config, { ...SETTINGS });
+    const { ctx: opened, email, password } = await checkoutSubscription(
+      { page, adminPage, emailPage }, config, { card: cards.visaChallenge, threeDS: 'always' },
+    );
+
+    await configureGateway(config, { ...SETTINGS, transaction_mode: 'AUTHORIZE' });
+    try {
+      await frontendLogin(page, email, password);
+      await page.goto(`/my-account/view-subscription/${opened.subscriptionId}/`);
+      const renewNow = page.locator('a.subscription_renewal_early').first();
+      const canRenewEarly = await renewNow.isVisible({ timeout: 5000 }).catch(() => false);
+      test.skip(!canRenewEarly, 'No "Renew now" link: Subscriptions "Accept Early Renewal Payments" is off.');
+
+      const ctx = await checkoutHostedSession(page, config, {
+        checkoutUrl: (await renewNow.getAttribute('href'))!,
+        billing: { ...billing, email },
+        card: cards.visaChallenge,
+        savedTokenIndex: 1,
+        threeDS: 'maybe',
+      });
+
+      await navigateToOrder(adminPage, ctx.orderNumber);
+      await assertOrderStatus(adminPage, 'On hold');
+      await assertCaptureFormVisible(adminPage, config, true);
+      await capturePayment(adminPage, config, String(ctx.order.total));
+      await assertOrderStatus(adminPage, 'Processing');
+      await verifySubscription(page, opened.subscriptionId!, { expectedStatus: 'Active', displayName: config.displayName });
+    } finally {
+      await configureGateway(config, { ...SETTINGS });
+    }
   });
 });

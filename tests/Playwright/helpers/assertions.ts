@@ -1052,8 +1052,9 @@ export async function assertCaptureLogTrail(expected: CaptureLogTrailExpected): 
   if (sessionPostLogs) {
     expect(sessionPostLogs.logs[0]?.content.length, 'session POST logs should not be empty').toBeGreaterThan(0);
     const sessionPostLog = expected.session
-      ? sessionPostLogs.logs[0].content.find((l: LogEntry) => l.response?.body?.session?.id === expected.session && (l.response?.body?.result === 'SUCCESS' || l.response?.body?.session?.updateStatus === 'SUCCESS' || l.response?.body?.session?.version))
-      : sessionPostLogs.logs[0].content[0];
+      // POST/PUT only: the '/session' filter also matches the session-status GET.
+      ? sessionPostLogs.logs[0].content.find((l: LogEntry) => ['POST', 'PUT'].includes(l.request?.type) && l.response?.body?.session?.id === expected.session && (l.response?.body?.result === 'SUCCESS' || l.response?.body?.session?.updateStatus === 'SUCCESS' || l.response?.body?.session?.version))
+      : sessionPostLogs.logs[0].content.find((l: LogEntry) => ['POST', 'PUT'].includes(l.request?.type));
     expect(sessionPostLog, `session POST entry not found for session ${expected.session}`).toBeTruthy();
     verifySessionPost(sessionPostLog!, {
       session: expected.session, total: expected.total, currency,

@@ -185,7 +185,7 @@ export interface SubscriptionCheckout {
 export async function checkoutSubscription(
   pages: { page: Page; adminPage: Page; emailPage: Page },
   config: PluginConfig,
-  opts: { card: CardData; threeDS: 'always' | 'never'; productId?: number },
+  opts: { card: CardData; threeDS: 'always' | 'never'; productId?: number; paymentFrequency?: string },
 ): Promise<SubscriptionCheckout> {
   const email = uniqueEmail();
   const password = billing.password;
@@ -210,7 +210,7 @@ export async function checkoutSubscription(
     ...ctx,
     subscriptionId: ctx.subscriptionId!,
     slug: config.paymentMethodSlug,
-    paymentFrequency: 'MONTHLY',
+    paymentFrequency: opts.paymentFrequency ?? 'MONTHLY',
   });
 
   await assertOrderComplete(ctx, config, pages, {

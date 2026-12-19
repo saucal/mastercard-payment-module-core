@@ -1,6 +1,9 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../../fixtures/test';
-import { switchCheckoutMode, configureGateway, getLogs, type LogEntry } from '../../helpers/wc-api';
+import {
+  switchCheckoutMode, configureGateway, getLogs, getProduct, getSubscription, getCustomerSubscriptions, findCustomerIdByEmail, addSubscriptionItem,
+  type LogEntry,
+} from '../../helpers/wc-api';
 import { frontendLogin } from '../../helpers/wp-login';
 import { checkoutHostedSession, type CheckoutContext } from '../../helpers/flows';
 import { assertCaptureLogTrail, assertAgreementLog, verifySubscription } from '../../helpers/assertions';
@@ -21,7 +24,8 @@ import { billing } from '../../fixtures/billing';
  * A plan switch is the customer agreeing to new terms, so it establishes a new
  * agreement - one payment, one 3DS challenge, like the first checkout - and the
  * renewals after it run under that agreement, referencing the switch's gateway
- * order. The old agreement is never sent again.
+ * order. The old agreement is never sent again for that subscription (MC-075:
+ * one that keeps other plans keeps its agreement).
  *
  * Opening an agreement is TO_BE_STORED even though the saved card is reused:
  * the gateway reads storedOnFile per agreement, and rejects STORED with an
@@ -31,6 +35,17 @@ import { billing } from '../../fixtures/billing';
  * variable subscription with two plans configured as
  * PRODUCT_SUBSCRIPTION_BASIC / PRODUCT_SUBSCRIPTION_PREMIUM (variation ids), and
  * upgrades set to prorate. Without the plans the suite skips.
+ *
+ * MC-074 also needs a third variation on the same variable product, its "plan"
+ * attribute set to exactly "Yearly" and billed every 1 year; without it MC-074
+ * skips.
+ *
+ * MC-076 needs a fourth variation, plan "Free", billed monthly at $0; without
+ * it MC-076 skips.
+ *
+ * MC-075 needs that Yearly plan too, and PRODUCT_SUBSCRIPTION (the plain
+ * subscription product) billed every 1 month like Basic, so the two plans renew
+ * together until the switch; without either it skips.
  */
 
 /**
@@ -58,11 +73,43 @@ function switchAgreementId(subscriptionId: string, switchOrderNumber: string): s
   return `${subscriptionAgreementId(config.paymentMethodSlug, subscriptionId)}-switch-${switchOrderNumber}`;
 }
 
+/** The terms a plan's agreement must carry: its frequency, shortest cycle and recurring amount. */
+interface PlanTerms { frequency: string; maxDays: number; amount: number }
+
+const FREQUENCIES: Record<string, [string, number]> = {
+  day: ['DAILY', 1], week: ['WEEKLY', 7], month: ['MONTHLY', 28], year: ['YEARLY', 365],
+};
+
+/**
+ * The amount is the subscription's recurring total once the switch is applied,
+ * not the plan's price, so tax and recurring shipping count as the gateway's do.
+ */
+async function planTerms(variationId: number, subscriptionId: string): Promise<PlanTerms> {
+  const product = await getProduct(variationId);
+  const meta = (key: string) => product.meta_data?.find((m: any) => m.key === key)?.value;
+  const interval = Number(meta('_subscription_period_interval') || 1);
+  const [frequency, days] = FREQUENCIES[meta('_subscription_period')] ?? ['OTHER', 366];
+  return { frequency: interval === 1 ? frequency : 'OTHER', maxDays: days * interval, amount: Number((await getSubscription(subscriptionId)).total) };
+}
+
+/** The variation of the switchable product whose plan is `plan`, or 0. */
+async function planVariation(plan: string): Promise<number> {
+  if (!config.products.subscriptionBasic) return 0;
+  const parent = await getProduct((await getProduct(config.products.subscriptionBasic)).parent_id);
+  for (const id of parent.variations ?? []) {
+    const variation = await getProduct(id);
+    if (variation.attributes?.some((a: any) => a.option === plan)) return id;
+  }
+  return 0;
+}
+
 /**
  * The switch's AUTHENTICATE_PAYER establishes its agreement with the full terms
- * (expiry, minimum gap), as the first checkout's does.
+ * (expiry, minimum gap), as the first checkout's does - the new plan's terms,
+ * not the old one's: WooCommerce Subscriptions applies a switch only once it is
+ * paid. A $0 switch's VERIFY is at the new plan's recurring amount.
  */
-async function assertAgreementEstablished(ctx: CheckoutContext, agreementId: string): Promise<void> {
+async function assertAgreementEstablished(ctx: CheckoutContext, agreementId: string, plan?: PlanTerms): Promise<void> {
   const logs: LogEntry[] = (await getLogs(ctx.payDate, '', ctx.logOffset)).logs[0]?.content ?? [];
   const auth = logs.find((l) => l.request?.body?.apiOperation === 'AUTHENTICATE_PAYER'
     && l.request?.url?.includes(ctx.transactionId));
@@ -72,6 +119,16 @@ async function assertAgreementEstablished(ctx: CheckoutContext, agreementId: str
   expect(agreement?.type).toBe('RECURRING');
   expect(agreement?.expiryDate, 'establishing terms: an expiry').toBeTruthy();
   expect(agreement?.minimumDaysBetweenPayments, 'establishing terms: a minimum gap').toBeGreaterThanOrEqual(1);
+  if (!plan) return;
+
+  expect(agreement?.paymentFrequency, 'the new plan\'s frequency').toBe(plan.frequency);
+  expect(agreement!.minimumDaysBetweenPayments!, 'no longer than the new plan\'s shortest cycle (28 days a month, 365 a year)')
+    .toBeLessThanOrEqual(plan.maxDays);
+  const verify = logs.find((l) => l.request?.body?.apiOperation === 'VERIFY'
+    && l.request?.body?.agreement?.id === agreementId);
+  if (verify) {
+    expect(Number(verify.request.body.order?.amount), 'VERIFY at the new plan\'s recurring amount').toBe(plan.amount);
+  }
 }
 
 /** Switch the subscription to `plan` from My Account and land on checkout. */
@@ -152,7 +209,7 @@ test.describe.serial('Subscription Upgrade', () => {
       agreementType: 'RECURRING',
       storedOnFile: 'TO_BE_STORED',
     });
-    await assertAgreementEstablished(switched, agreementId);
+    await assertAgreementEstablished(switched, agreementId, await planTerms(config.products.subscriptionPremium, opened.subscriptionId!));
 
     await page.goto(`/my-account/view-subscription/${opened.subscriptionId}/`);
     await expect(page.locator('.woocommerce-MyAccount-content'), 'the subscription is now on the other plan')
@@ -201,7 +258,7 @@ test.describe.serial('Subscription Upgrade', () => {
       agreementType: 'RECURRING',
       storedOnFile: 'TO_BE_STORED',
     });
-    await assertAgreementEstablished(downgraded, agreementId);
+    await assertAgreementEstablished(downgraded, agreementId, await planTerms(config.products.subscriptionBasic, opened.subscriptionId!));
 
     await page.goto(`/my-account/view-subscription/${opened.subscriptionId}/`);
     await expect(page.locator('.woocommerce-MyAccount-content'), 'the subscription is back on Basic')
@@ -215,5 +272,191 @@ test.describe.serial('Subscription Upgrade', () => {
       id: switchAgreementId(subscriptionId, downgraded!.orderNumber),
       referenceOrderId: downgraded!.transactionId,
     });
+  });
+});
+
+// === MC-074: A switch to another billing period establishes that period's terms ===
+
+/**
+ * WooCommerce Subscriptions applies a switch only once its order is paid, so the
+ * agreement a switch opens used to carry the old plan's frequency, minimum gap
+ * and amount: a yearly-to-monthly switch said YEARLY, 365 days (ClickUp
+ * 1dfmcez67f7). Each switch here must establish the new plan's terms.
+ */
+test.describe.serial('Subscription Switch between Billing Periods', () => {
+  let yearly = 0;
+  let baseline: SubscriptionCheckout | undefined;
+  /** Set only if the switch to monthly ran. */
+  let toMonthly: CheckoutContext | undefined;
+
+  test.beforeAll(async () => {
+    await configureGateway(config, { ...SETTINGS });
+    yearly = await planVariation('Yearly');
+  });
+
+  test('MC-074 - Yearly to monthly establishes a monthly agreement', async ({ page, adminPage, emailPage }) => {
+    test.skip(!yearly || !config.products.subscriptionBasic, 'No "Yearly" plan (plan attribute "Yearly", billed yearly) on the Basic product: nothing to switch between.');
+    await switchCheckoutMode('classic');
+    baseline = await checkoutSubscription({ page, adminPage, emailPage }, config, {
+      card: CARD, threeDS: 'always', productId: yearly, paymentFrequency: 'YEARLY',
+    });
+    const { ctx: opened, email, password } = baseline;
+
+    await frontendLogin(page, email, password);
+    await switchPlan(page, opened.subscriptionId!, 'Basic');
+    toMonthly = await checkoutHostedSession(page, config, {
+      checkoutUrl: '/checkout/',
+      billing: { ...billing, email },
+      card: CARD,
+      savedTokenIndex: 1,
+      threeDS: 'maybe',
+    });
+
+    const agreementId = switchAgreementId(opened.subscriptionId!, toMonthly.orderNumber);
+    await assertAgreementEstablished(toMonthly, agreementId, await planTerms(config.products.subscriptionBasic, opened.subscriptionId!));
+  });
+
+  test('MC-074 - Renewal after the switch to monthly', async ({ adminPage }) => {
+    test.skip(!toMonthly, 'The switch to monthly did not run, so there is nothing to renew.');
+    await assertSubscriptionRenews(adminPage, config, baseline!.ctx, {
+      id: switchAgreementId(baseline!.ctx.subscriptionId!, toMonthly!.orderNumber),
+      referenceOrderId: toMonthly!.transactionId,
+    });
+  });
+
+  test('MC-074 - Monthly back to yearly establishes a yearly agreement', async ({ page }) => {
+    test.skip(!toMonthly, 'The switch to monthly did not run, so there is nothing to switch back.');
+    const { ctx: opened, email, password } = baseline!;
+    await frontendLogin(page, email, password);
+    await switchPlan(page, opened.subscriptionId!, 'Yearly');
+    const toYearly = await checkoutHostedSession(page, config, {
+      checkoutUrl: '/checkout/',
+      billing: { ...billing, email },
+      card: CARD,
+      savedTokenIndex: 1,
+      threeDS: 'maybe',
+    });
+
+    const agreementId = switchAgreementId(opened.subscriptionId!, toYearly.orderNumber);
+    await assertAgreementEstablished(toYearly, agreementId, await planTerms(yearly, opened.subscriptionId!));
+  });
+});
+
+/**
+ * A subscription holding two plans - the gateway does not let a checkout open
+ * two, so an admin added the second - one of them switched to another billing
+ * period: WooCommerce Subscriptions moves the switched plan to a new
+ * subscription, and the switch's payment establishes the agreement of that new
+ * one only. The old subscription must keep the agreement it already has, and
+ * the new one must renew under the agreement the switch established; the
+ * switch used to move the old one to an agreement nobody established, and left
+ * the new one on another.
+ */
+test.describe.serial('Subscription Switch of one Plan of Two', () => {
+  let yearly = 0;
+  let baseline: SubscriptionCheckout | undefined;
+  let switched: CheckoutContext | undefined;
+  let newSubscriptionId = '';
+
+  test.beforeAll(async () => {
+    await configureGateway(config, { ...SETTINGS });
+    yearly = await planVariation('Yearly');
+  });
+
+  test('MC-075 - Switching one plan of two to yearly establishes the new subscription\'s agreement', async ({ page, adminPage, emailPage }) => {
+    test.skip(!yearly || !config.products.subscriptionBasic, 'No "Yearly" plan (plan attribute "Yearly", billed yearly) on the Basic product: nothing to switch to.');
+    const second = await getProduct(config.products.subscription).catch(() => undefined);
+    const secondMeta = (key: string) => second?.meta_data?.find((m: any) => m.key === key)?.value;
+    test.skip(secondMeta('_subscription_period') !== 'month' || Number(secondMeta('_subscription_period_interval') || 1) !== 1,
+      'PRODUCT_SUBSCRIPTION is not billed every 1 month like Basic, so the two plans would not renew together.');
+    await switchCheckoutMode('classic');
+    baseline = await checkoutSubscription({ page, adminPage, emailPage }, config, {
+      card: CARD, threeDS: 'always', productId: config.products.subscriptionBasic,
+    });
+    const { ctx: opened, email } = baseline;
+    await addSubscriptionItem(opened.subscriptionId!, config.products.subscription);
+    expect((await getSubscription(opened.subscriptionId!)).line_items?.length, 'one subscription, two plans').toBe(2);
+
+    await switchPlan(page, opened.subscriptionId!, 'Yearly');
+    switched = await checkoutHostedSession(page, config, {
+      checkoutUrl: '/checkout/',
+      billing: { ...billing, email },
+      card: CARD,
+      savedTokenIndex: 1,
+      threeDS: 'maybe',
+    });
+
+    const subscriptions = await getCustomerSubscriptions(await findCustomerIdByEmail(email));
+    const created = subscriptions.find((s: any) => String(s.id) !== opened.subscriptionId);
+    expect(created, 'the switch moved the yearly plan to a new subscription').toBeTruthy();
+    newSubscriptionId = String(created.id);
+    await assertAgreementEstablished(switched, switchAgreementId(newSubscriptionId, switched.orderNumber),
+      await planTerms(yearly, newSubscriptionId));
+  });
+
+  test('MC-075 - The old subscription renews under its own agreement', async ({ adminPage }) => {
+    test.skip(!switched, 'The switch did not run, so there is nothing to renew.');
+    await assertSubscriptionRenews(adminPage, config, baseline!.ctx);
+  });
+
+  test('MC-075 - The new subscription renews under the switch\'s agreement', async ({ adminPage }) => {
+    test.skip(!switched || !newSubscriptionId, 'The switch did not run, so there is nothing to renew.');
+    await assertSubscriptionRenews(adminPage, config, { ...switched!, subscriptionId: newSubscriptionId }, {
+      id: switchAgreementId(newSubscriptionId, switched!.orderNumber),
+      referenceOrderId: switched!.transactionId,
+    });
+  });
+});
+
+/**
+ * A switch to a plan that costs nothing, now or at renewal: the switch still
+ * goes through the gateway (every switch establishes an agreement, through
+ * payer authentication), and its VERIFY is at the new recurring amount, 0, not
+ * the old plan's total. The gateway accepts it, and the subscription must end
+ * up on the free plan.
+ */
+test.describe.serial('Subscription Switch to a Free Plan', () => {
+  let free = 0;
+
+  test.beforeAll(async () => {
+    await configureGateway(config, { ...SETTINGS });
+    free = await planVariation('Free');
+  });
+
+  test('MC-076 - Switching to a free plan completes at $0', async ({ page, adminPage, emailPage }) => {
+    test.skip(!free || !config.products.subscriptionBasic, 'No "Free" plan (plan attribute "Free", $0 a month) on the Basic product: nothing to switch to.');
+    await switchCheckoutMode('classic');
+    const { ctx: opened, email } = await checkoutSubscription({ page, adminPage, emailPage }, config, {
+      card: CARD, threeDS: 'always', productId: config.products.subscriptionBasic,
+    });
+
+    await switchPlan(page, opened.subscriptionId!, 'Free');
+    const freeSwitch = await checkoutHostedSession(page, config, {
+      checkoutUrl: '/checkout/',
+      billing: { ...billing, email },
+      card: CARD,
+      savedTokenIndex: 1,
+      threeDS: 'maybe',
+    });
+
+    // Through the gateway, under the switch's agreement, at 0 - not the old plan's total.
+    const agreementId = switchAgreementId(opened.subscriptionId!, freeSwitch.orderNumber);
+    await assertAgreementLog({
+      payDate: freeSwitch.payDate,
+      logOffset: freeSwitch.logOffset,
+      transactionId: freeSwitch.transactionId,
+      apiOperation: 'VERIFY',
+      agreementId,
+      agreementType: 'RECURRING',
+      storedOnFile: 'TO_BE_STORED',
+    });
+    const terms = await planTerms(free, opened.subscriptionId!);
+    expect(terms.amount, 'the free plan renews at nothing').toBe(0);
+    await assertAgreementEstablished(freeSwitch, agreementId, terms);
+
+    const switched = await getSubscription(opened.subscriptionId!);
+    expect(switched.status, 'the subscription stays active').toBe('active');
+    expect(switched.line_items?.map((i: any) => i.variation_id), 'on the free plan').toEqual([free]);
+    expect(Number(switched.total), 'renewing at nothing').toBe(0);
   });
 });
