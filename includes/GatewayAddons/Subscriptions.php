@@ -504,9 +504,16 @@ trait Subscriptions {
 		$now       = time();
 		$time_diff = $next_payment_date - $now;
 
-		// Payments after the next one are a billing cycle apart, and a switch can push the next one past that.
-		if ( function_exists( 'wcs_add_time' ) && $terms['interval'] > 0 ) {
-			$time_diff = min( $time_diff, wcs_add_time( $terms['interval'], $terms['period'], $now ) - $now );
+		// Payments after the next one are at least the shortest cycle apart (a
+		// February month), and a switch can push the next one further out.
+		$shortest_cycle = array(
+			'day'   => 1,
+			'week'  => 7,
+			'month' => 28,
+			'year'  => 365,
+		);
+		if ( $terms['interval'] > 0 && isset( $shortest_cycle[ $terms['period'] ] ) ) {
+			$time_diff = min( $time_diff, $terms['interval'] * $shortest_cycle[ $terms['period'] ] * DAY_IN_SECONDS );
 		}
 
 		return (int) ceil( $time_diff / DAY_IN_SECONDS );
