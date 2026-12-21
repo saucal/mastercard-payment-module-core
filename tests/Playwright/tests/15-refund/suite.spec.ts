@@ -115,11 +115,9 @@ test.describe.serial('Refund', () => {
 
   // === MC-042: Exceed total refund ===
   // AUDIT 2026-04-29 vs GI:
-  // - JUSTIFIED FIX: dual-path WC over-refund handling — WC may either
-  //   disable the .do-api-refund button OR allow click + alert + server
-  //   reject. Both branches assert "no new refund note + status stays
-  //   Processing" (intent-equivalent to GI's "no second refund processed").
-  //   GI's flow assumed alert-only; PW handles both.
+  // - WC never disables .do-api-refund: the click confirms, the server
+  //   rejects the amount and the page alerts "Invalid refund amount". The
+  //   test requires that alert, then no new refund note.
 
   test('MC-042 - Exceed total refund', async ({ adminPage }) => {
     expect(mc041OrderNumber, 'MC-041 must run first to provide the partially refunded order').toBeTruthy();
@@ -139,21 +137,14 @@ test.describe.serial('Refund', () => {
     // over-refund is expected to be capped or rejected rather than accepted.
     await enterRefundAmount(adminPage, exceedAmount);
 
-    const refundBtn = adminPage.locator('.do-api-refund');
-    const isDisabled = await refundBtn.isDisabled({ timeout: 3000 }).catch(() => false);
+    // WooCommerce keeps the button enabled: it confirms, the server rejects the
+    // amount (WC_AJAX::refund_line_items) and the page alerts the error.
+    const dialogs: string[] = [];
+    adminPage.on('dialog', (dialog) => { dialogs.push(dialog.message()); void dialog.accept(); });
+    await adminPage.locator('.do-api-refund').click();
+    await expect.poll(() => dialogs, { message: 'the over-refund must be rejected', timeout: 30_000 })
+      .toContainEqual(expect.stringMatching(/Invalid refund amount/i));
 
-    if (isDisabled) {
-      expect(isDisabled, 'refund button correctly disabled when exceeding remaining').toBeTruthy();
-      return;
-    }
-
-    adminPage.once('dialog', dialog => dialog.accept());
-    await refundBtn.click().catch(() => undefined);
-
-    // WC blocks the over-refund either via a JS alert or a server-side
-    // notice. Either way no second "Refund of ..." order note may be
-    // written and the order must stay in Processing.
-    await adminPage.waitForTimeout(2000);
     const refundNotesAfter = await adminPage
       .locator('li.note .note_content p, #order_note_list li .note_content p')
       .filter({ hasText: 'Refund of' })

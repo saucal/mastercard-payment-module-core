@@ -597,6 +597,8 @@ interface RefundExpected {
   currency: string;
   isPartial: boolean;
   partialAmount?: string;
+  /** What the gateway order has refunded in all, when earlier refunds came before this one. */
+  totalRefunded?: string;
 }
 
 /**
@@ -632,12 +634,12 @@ export function verifyRefundLog(log: LogEntry, expected: RefundExpected): void {
   if (expected.isPartial) {
     expect(order!.status).toBe('PARTIALLY_REFUNDED');
     if (expected.partialAmount !== undefined) {
-      const partialAmt = parseAmount(expected.partialAmount);
+      const partialAmt = parseAmount(expected.totalRefunded ?? expected.partialAmount);
       expect(order!.totalRefundedAmount).toBeCloseTo(partialAmt, 2);
     }
   } else {
     expect(order!.status).toBe('REFUNDED');
-    const totalAmt = parseAmount(expected.total);
+    const totalAmt = parseAmount(expected.totalRefunded ?? expected.total);
     expect(order!.totalRefundedAmount).toBeCloseTo(totalAmt, 2);
   }
 

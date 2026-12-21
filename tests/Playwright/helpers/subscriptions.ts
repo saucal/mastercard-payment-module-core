@@ -10,7 +10,7 @@
 
 import { Page, expect } from '@playwright/test';
 import type { PluginConfig, CardData } from '../plugin-config.types';
-import { getProduct, getOrder, getLogs, getLogEntryCount, type LogEntry } from './wc-api';
+import { getProduct, getOrder, getSubscription, getLogs, getLogEntryCount, type LogEntry } from './wc-api';
 import {
   assertAgreementLog,
   assertMerchantInitiatedPaymentLog,
@@ -20,6 +20,18 @@ import {
 import { triggerSubscriptionRenewal, extractRenewalOrderNumber } from './admin-orders';
 import { checkoutHostedSession, assertOrderComplete, type CheckoutContext } from './flows';
 import { billing, uniqueEmail } from '../fixtures/billing';
+
+/**
+ * The agreement paymentFrequency the plugin sends for a subscription, read from
+ * the subscription's own schedule so the suites follow whatever product the
+ * site's PRODUCT_SUBSCRIPTION points at. Mirrors formatted_subscription_period().
+ */
+export async function expectedPaymentFrequency(subscriptionId: string): Promise<string> {
+  const sub = await getSubscription(subscriptionId);
+  if (Number(sub.billing_interval) !== 1) return 'OTHER';
+  const map: Record<string, string> = { day: 'DAILY', week: 'WEEKLY', month: 'MONTHLY', year: 'YEARLY' };
+  return map[sub.billing_period] ?? 'OTHER';
+}
 
 /** The agreement id the gateway plugin derives from a subscription. */
 export function subscriptionAgreementId(slug: string, subscriptionId: string): string {
@@ -149,6 +161,13 @@ export async function assertSubscriptionRenews(
   const renewalOrderNumber = await renewSubscription(adminPage, ctx.subscriptionId!);
   const renewal = await getOrder(renewalOrderNumber);
   expect(renewal.date_paid, 'the renewal order was not paid').toBeTruthy();
+  expect(['processing', 'completed'], 'the paid renewal order did not finish').toContain(renewal.status);
+  // Subscriptions holds the subscription on-hold while it charges; a paid renewal
+  // that leaves it there (a hook crashing after payment) must fail, not pass.
+  const subscription = await getSubscription(ctx.subscriptionId!);
+  expect(subscription.status, 'a paid renewal must put the subscription back to active').toBe('active');
+  expect(Date.parse(subscription.next_payment_date_gmt), 'the next renewal is scheduled ahead')
+    .toBeGreaterThan(Date.now());
 
   await assertMerchantInitiatedPaymentLog({
     payDate,
@@ -210,7 +229,7 @@ export async function checkoutSubscription(
     ...ctx,
     subscriptionId: ctx.subscriptionId!,
     slug: config.paymentMethodSlug,
-    paymentFrequency: opts.paymentFrequency ?? 'MONTHLY',
+    paymentFrequency: opts.paymentFrequency ?? await expectedPaymentFrequency(ctx.subscriptionId!),
   });
 
   await assertOrderComplete(ctx, config, pages, {

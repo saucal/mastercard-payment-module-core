@@ -90,8 +90,8 @@ test.describe.serial('Subscription Manual Renewal', () => {
     await frontendLogin(page, email, password);
     await page.goto(`/my-account/view-subscription/${opened.subscriptionId}/`);
     const renewNow = page.locator('a.subscription_renewal_early').first();
-    const canRenewEarly = await renewNow.isVisible({ timeout: 5000 }).catch(() => false);
-    test.skip(!canRenewEarly, 'No "Renew now" link: Subscriptions "Accept Early Renewal Payments" is off.');
+    // Fail, not skip: a plugin change that hides the link must not leave the suite green.
+    await expect(renewNow, 'No "Renew now" link: is Subscriptions "Accept Early Renewal Payments" on?').toBeVisible();
 
     const ctx = await checkoutHostedSession(page, config, {
       checkoutUrl: (await renewNow.getAttribute('href'))!,

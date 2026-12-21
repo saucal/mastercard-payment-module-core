@@ -32,6 +32,7 @@ import {
   assertSubscriptionProduct,
   checkoutSubscription,
   assertSubscriptionRenews,
+  expectedPaymentFrequency,
 } from '../../helpers/subscriptions';
 import config from '../../plugin-config';
 import { cards } from '../../fixtures/cards';
@@ -154,6 +155,8 @@ test.describe.serial('Subscription Renewal', () => {
 // preserved verbatim from the original suite-07 port for future reactivation.
 // ============================================================================
 
+// TODO: before unskipping, turn each `if (log) { verify… }` below into
+// `expect(log).toBeTruthy()` + verify: a missing log now passes silently.
 test.describe.skip('Subscription Order - Challenge with 3DS Inactive (from suite 07)', () => {
   test.beforeAll(async () => {
     await switchCheckoutMode('classic');
@@ -244,7 +247,7 @@ test.describe.skip('Subscription Order - Challenge with 3DS Inactive (from suite
     if (agreementLog && subscriptionId) {
       verifyAgreement(agreementLog, {
         subscriptionId,
-        frequency: 'MONTHLY',
+        frequency: await expectedPaymentFrequency(subscriptionId),
         payDate: mc060PayDate,
         slug: config.paymentMethodSlug,
       });
@@ -289,6 +292,8 @@ test.describe.skip('Subscription Order - Challenge with 3DS Inactive (from suite
 // investigation; sources preserved verbatim from the original suite-11 port.
 // ============================================================================
 
+// TODO: before unskipping, turn each `if (log) { verify… }` below into
+// `expect(log).toBeTruthy()` + verify: a missing log now passes silently.
 test.describe.skip('Subscription Order - Challenge with Save CC Deactivated (from suite 11)', () => {
   test.beforeAll(async () => {
     await switchCheckoutMode('classic');
@@ -354,7 +359,7 @@ test.describe.skip('Subscription Order - Challenge with Save CC Deactivated (fro
       if (agreementLog) {
         verifyAgreement(agreementLog, {
           subscriptionId: mc060SubscriptionId,
-          frequency: 'MONTHLY',
+          frequency: await expectedPaymentFrequency(mc060SubscriptionId),
           payDate: mc060PayDate,
           slug: config.paymentMethodSlug,
         });
@@ -478,7 +483,7 @@ test.describe.skip('Subscription Order with Authorize Mode (from suite 14)', () 
     );
     expect(agreementLog, 'agreement log not found').toBeTruthy();
     verifyAgreement(agreementLog!, {
-      subscriptionId, frequency: 'MONTHLY', payDate,
+      subscriptionId, frequency: await expectedPaymentFrequency(subscriptionId), payDate,
       slug: config.paymentMethodSlug,
     });
 

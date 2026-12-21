@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../../fixtures/test';
 import {
-  switchCheckoutMode, configureGateway, getLogs, getProduct, getSubscription, getCustomerSubscriptions, findCustomerIdByEmail, addSubscriptionItem,
+  switchCheckoutMode, configureGateway, getLogs, getOrder, getProduct, getSubscription, getCustomerSubscriptions, findCustomerIdByEmail, addSubscriptionItem,
   type LogEntry,
 } from '../../helpers/wc-api';
 import { frontendLogin } from '../../helpers/wp-login';
@@ -33,7 +33,8 @@ import { billing } from '../../fixtures/billing';
  *
  * Needs WooCommerce Subscriptions "Switching" on for variable subscriptions, a
  * variable subscription with two plans configured as
- * PRODUCT_SUBSCRIPTION_BASIC / PRODUCT_SUBSCRIPTION_PREMIUM (variation ids), and
+ * PRODUCT_SUBSCRIPTION_BASIC / PRODUCT_SUBSCRIPTION_PREMIUM (variation ids; on
+ * the staging sites 1613 S/Red $200 and 1609 L/Red $300 of product 1607), and
  * upgrades set to prorate. Without the plans the suite skips.
  *
  * MC-074 also needs a third variation on the same variable product, its "plan"
@@ -67,6 +68,12 @@ const SETTINGS = {
   // (see suite 01).
   currency_conversion: 'no',
 } as const;
+
+/** Fail unless the subscription is now on the plan variation `variationId`. */
+async function assertOnPlan(subscriptionId: string, variationId: number): Promise<void> {
+  const { line_items: items } = await getSubscription(subscriptionId);
+  expect(items.map((i: any) => i.variation_id), 'the subscription is on the switched-to plan').toContain(variationId);
+}
 
 /** The agreement a plan switch establishes. */
 function switchAgreementId(subscriptionId: string, switchOrderNumber: string): string {
@@ -131,14 +138,21 @@ async function assertAgreementEstablished(ctx: CheckoutContext, agreementId: str
   }
 }
 
-/** Switch the subscription to `plan` from My Account and land on checkout. */
-async function switchPlan(page: Page, subscriptionId: string, plan: string): Promise<void> {
+/**
+ * Switch the subscription to the plan variation `variationId` from My Account
+ * and land on checkout. Each of the variation's attributes is picked by its
+ * label, so any attribute set works (Plan, or Size + Color).
+ */
+async function switchPlan(page: Page, subscriptionId: string, variationId: number): Promise<void> {
+  const { attributes } = await getProduct(variationId);
   await page.goto(`/my-account/view-subscription/${subscriptionId}/`);
   const switchLink = page.locator('a.wcs-switch-link, a[href*="switch-subscription"]').first();
   await expect(switchLink, 'no "Upgrade or Downgrade" link: is Switching on?').toBeVisible();
   await switchLink.click();
 
-  await page.locator('select[name="attribute_plan"]').selectOption(plan);
+  for (const { name, option } of attributes as { name: string; option: string }[]) {
+    await page.locator('table.variations').getByLabel(name, { exact: true }).selectOption({ label: option });
+  }
   // The variation form resolves the plan in JS first; until then the button
   // is only class-disabled and WooCommerce swallows the click.
   await expect(page.locator('input.variation_id')).not.toHaveValue(/^0?$/);
@@ -183,7 +197,7 @@ test.describe.serial('Subscription Upgrade', () => {
     const { ctx: opened, email, password } = baseline!;
 
     await frontendLogin(page, email, password);
-    await switchPlan(page, opened.subscriptionId!, 'Premium');
+    await switchPlan(page, opened.subscriptionId!, config.products.subscriptionPremium);
 
     switched = await checkoutHostedSession(page, config, {
       checkoutUrl: '/checkout/',
@@ -211,9 +225,7 @@ test.describe.serial('Subscription Upgrade', () => {
     });
     await assertAgreementEstablished(switched, agreementId, await planTerms(config.products.subscriptionPremium, opened.subscriptionId!));
 
-    await page.goto(`/my-account/view-subscription/${opened.subscriptionId}/`);
-    await expect(page.locator('.woocommerce-MyAccount-content'), 'the subscription is now on the other plan')
-      .toContainText('Premium');
+    await assertOnPlan(opened.subscriptionId!, config.products.subscriptionPremium);
     await verifySubscription(page, opened.subscriptionId!, { expectedStatus: 'Active', displayName: config.displayName });
   });
 
@@ -222,10 +234,17 @@ test.describe.serial('Subscription Upgrade', () => {
   test('MC-064 - Renewal of upgrade', async ({ adminPage }) => {
     test.skip(!switched, 'MC-064 did not switch the subscription, so there is nothing to renew.');
     const subscriptionId = baseline!.ctx.subscriptionId!;
-    await assertSubscriptionRenews(adminPage, config, baseline!.ctx, {
+    const renewalNumber = await assertSubscriptionRenews(adminPage, config, baseline!.ctx, {
       id: switchAgreementId(subscriptionId, switched!.orderNumber),
       referenceOrderId: switched!.transactionId,
     });
+
+    // The renewal bills the new plan's price, not the old one's or the switch's prorated amount.
+    const [renewal, premium] = await Promise.all([
+      getOrder(renewalNumber), getProduct(config.products.subscriptionPremium),
+    ]);
+    expect(Number(renewal.line_items[0]?.subtotal), 'the renewal charges the upgraded plan price')
+      .toBeCloseTo(Number(premium.price), 2);
   });
 
   // === MC-067: A switch that costs nothing still goes through the gateway ===
@@ -236,7 +255,7 @@ test.describe.serial('Subscription Upgrade', () => {
 
     // Upgrades prorate, downgrades do not: back to Basic costs nothing now.
     await frontendLogin(page, email, password);
-    await switchPlan(page, opened.subscriptionId!, 'Basic');
+    await switchPlan(page, opened.subscriptionId!, config.products.subscriptionBasic);
 
     downgraded = await checkoutHostedSession(page, config, {
       checkoutUrl: '/checkout/',
@@ -260,9 +279,7 @@ test.describe.serial('Subscription Upgrade', () => {
     });
     await assertAgreementEstablished(downgraded, agreementId, await planTerms(config.products.subscriptionBasic, opened.subscriptionId!));
 
-    await page.goto(`/my-account/view-subscription/${opened.subscriptionId}/`);
-    await expect(page.locator('.woocommerce-MyAccount-content'), 'the subscription is back on Basic')
-      .toContainText('Basic');
+    await assertOnPlan(opened.subscriptionId!, config.products.subscriptionBasic);
   });
 
   test('MC-067 - Renewal after downgrade', async ({ adminPage }) => {
@@ -303,7 +320,7 @@ test.describe.serial('Subscription Switch between Billing Periods', () => {
     const { ctx: opened, email, password } = baseline;
 
     await frontendLogin(page, email, password);
-    await switchPlan(page, opened.subscriptionId!, 'Basic');
+    await switchPlan(page, opened.subscriptionId!, config.products.subscriptionBasic);
     toMonthly = await checkoutHostedSession(page, config, {
       checkoutUrl: '/checkout/',
       billing: { ...billing, email },
@@ -328,7 +345,7 @@ test.describe.serial('Subscription Switch between Billing Periods', () => {
     test.skip(!toMonthly, 'The switch to monthly did not run, so there is nothing to switch back.');
     const { ctx: opened, email, password } = baseline!;
     await frontendLogin(page, email, password);
-    await switchPlan(page, opened.subscriptionId!, 'Yearly');
+    await switchPlan(page, opened.subscriptionId!, yearly);
     const toYearly = await checkoutHostedSession(page, config, {
       checkoutUrl: '/checkout/',
       billing: { ...billing, email },
@@ -377,7 +394,7 @@ test.describe.serial('Subscription Switch of one Plan of Two', () => {
     await addSubscriptionItem(opened.subscriptionId!, config.products.subscription);
     expect((await getSubscription(opened.subscriptionId!)).line_items?.length, 'one subscription, two plans').toBe(2);
 
-    await switchPlan(page, opened.subscriptionId!, 'Yearly');
+    await switchPlan(page, opened.subscriptionId!, yearly);
     switched = await checkoutHostedSession(page, config, {
       checkoutUrl: '/checkout/',
       billing: { ...billing, email },
@@ -430,7 +447,7 @@ test.describe.serial('Subscription Switch to a Free Plan', () => {
       card: CARD, threeDS: 'always', productId: config.products.subscriptionBasic,
     });
 
-    await switchPlan(page, opened.subscriptionId!, 'Free');
+    await switchPlan(page, opened.subscriptionId!, free);
     const freeSwitch = await checkoutHostedSession(page, config, {
       checkoutUrl: '/checkout/',
       billing: { ...billing, email },
