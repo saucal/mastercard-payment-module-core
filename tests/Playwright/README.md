@@ -95,6 +95,7 @@ Copy `.env.example` to `.env` (gitignored):
 | `META_PREFIX` | Order-meta prefix. Same as the built hook prefix. |
 | `GATEWAY_DISPLAY_NAME` | Must match the gateway's `title` setting exactly. |
 | `PRODUCT_PHYSICAL`, `PRODUCT_DIGITAL`, `PRODUCT_SUBSCRIPTION` | Product IDs. Default `61` / `316` / `66`. |
+| `PRODUCT_SUBSCRIPTION_BASIC`, `PRODUCT_SUBSCRIPTION_PREMIUM` | Variation IDs of two plans of one variable subscription, for suite 17. Default `0`, which skips the suite. |
 
 Mint the application passwords for every configured install:
 
@@ -117,8 +118,11 @@ Always go through the dev runner, **not** `npx playwright test`:
 # one suite
 bash tests/Playwright/scripts/run-tests-dev.sh 'tests/01-'
 
-# suites 01-15 (all canonically ported)
+# suites 01-15
 bash tests/Playwright/scripts/run-tests-dev.sh 'tests/(0[1-9]|1[0-5])-'
+
+# the subscription suites
+bash tests/Playwright/scripts/run-tests-dev.sh 'tests/(1[6-8]|23)-'
 
 # a single test case
 bash tests/Playwright/scripts/run-tests-dev.sh 'tests/01-' --grep "MC-004"
@@ -175,9 +179,15 @@ Three installs bring that down proportionally.
 ## Suite status
 
 - **01–15** — ported and green.
-- **16–18** (subscriptions) — **not** ported, excluded from normal runs, never yet
-  green. Two also carry `TODO`s for site configuration that does not exist
-  (Subscriptions switching, early manual renewal).
+- **16** (subscription renewal) — ported. First payment and merchant-initiated
+  renewal, classic and blocks, plus MC-066 (hosted checkout does not offer the
+  gateway for subscriptions). Three `describe.skip` blocks moved in from suites
+  07, 11 and 14 (3DS inactive, save-CC deactivated, authorize mode) are still
+  unported.
+- **17** (plan switching) — ported. Upgrade, $0 downgrade, switches between
+  billing periods, one plan of two, and a switch to a free plan
+  (MC-064, MC-067, MC-074..076). Each block skips when its plan is missing.
+- **18** (early renewal and payment-method change) — ported. MC-065, MC-068..073.
 - **19** (DCC, hosted session, classic) — green. DCC-001..006 on
   visaFrictionless/GBP, plus DCC-013..019 from the shared card factory.
 - **20** (pre-orders) — green. PO-005 is a deliberate `test.fail()`: it documents
@@ -190,6 +200,10 @@ Three installs bring that down proportionally.
   React and validates it client-side, and the server reads a lowercased
   `dccofferstate`, so almost none of suite 19's code path is shared. DCC-009..012,
   plus DCC-020..026 from the shared card factory.
+- **23** (subscription lifecycle) — one subscription run through refunds of its
+  parent and renewal orders, a declined payment-method change, a declined
+  renewal, the customer paying it, and the customer cancelling (MC-080..087).
+  Serial: every case depends on MC-080's subscription.
 
 Four cases in that factory are deliberately inverted or skipped in blocks,
 covering two defects that are **not** DCC bugs — DCC was simply the first thing to
@@ -220,6 +234,21 @@ with the id block passed in (13 for classic, 20 for blocks).
   `mastercardMxnChallenge` (MXN, challenges) and `visaHkdFrictionless` (HKD,
   authentication declined).
 - The `currency_conversion` gateway setting; each DCC suite sets it itself.
+
+### Prerequisites for 16–18 and 23
+
+- **WooCommerce Subscriptions** active, and `PRODUCT_SUBSCRIPTION` a subscription
+  product. The suites check its type over REST before they run.
+- **Suite 17**: "Switching" on for variable subscriptions with upgrades set to
+  prorate, and `PRODUCT_SUBSCRIPTION_BASIC` / `PRODUCT_SUBSCRIPTION_PREMIUM` set
+  to two variations of one variable subscription. Its header comment lists the
+  extra variations MC-074..076 need ("Yearly", "Free") and that MC-075 needs
+  `PRODUCT_SUBSCRIPTION` billed monthly.
+- **Suite 18**: "Accept Early Renewal Payments" on; without it there is no "Renew
+  now" link and MC-065 and MC-073 skip.
+- **Suite 23** needs nothing beyond the subscription product. To make a renewal
+  fail it swaps the subscription's stored token for one the gateway refuses,
+  because no test card is stored successfully and declines only later.
 
 ## Is this failure real, or the gateway?
 
