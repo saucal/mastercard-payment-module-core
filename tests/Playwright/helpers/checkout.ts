@@ -232,10 +232,20 @@ export async function selectPaymentMethod(page: Page, config: PluginConfig, useN
   const radioId = (slug: string) => (mode === 'classic'
     ? `payment_method_${slug}`
     : `radio-control-wc-payment-method-options-${slug}`);
-  await page.locator(allSlugs.map((slug) => `label[for="${radioId(slug)}"]`).join(', ')).first().click();
+  const label = page.locator(allSlugs.map((slug) => `label[for="${radioId(slug)}"]`).join(', ')).first();
+  const checked = page.locator(allSlugs.map((slug) => `#${radioId(slug)}:checked`).join(', '));
+  // Click again if it did not stick: another gateway that re-initialises after
+  // updated_checkout (PayPal Payments' card fields do, with no overlay to wait
+  // on) puts the selection back on itself when the click lands mid-way.
+  await label.click();
   await waitForUnblock(page);
-  await expect(page.locator(allSlugs.map((slug) => `#${radioId(slug)}:checked`).join(', ')),
-    'the gateway must be the selected payment method').toHaveCount(1);
+  await expect(async () => {
+    if (await checked.count() === 0) {
+      await label.click();
+      await waitForUnblock(page);
+    }
+    await expect(checked).toHaveCount(1, { timeout: 1000 });
+  }, 'the gateway must be the selected payment method').toPass({ timeout: 30_000 });
 
   if (useNewToken) {
     if (mode === 'classic') {

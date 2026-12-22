@@ -381,6 +381,8 @@ test.describe.serial('Subscription Switch of one Plan of Two', () => {
   });
 
   test('MC-075 - Switching one plan of two to yearly establishes the new subscription\'s agreement', async ({ page, adminPage, emailPage }) => {
+    // Two full checkouts: over the default 240s on a site that also loads PayPal's card fields.
+    test.setTimeout(360_000);
     test.skip(!yearly || !config.products.subscriptionBasic, 'No "Yearly" plan (plan attribute "Yearly", billed yearly) on the Basic product: nothing to switch to.');
     const second = await getProduct(config.products.subscription).catch(() => undefined);
     const secondMeta = (key: string) => second?.meta_data?.find((m: any) => m.key === key)?.value;
@@ -441,6 +443,8 @@ test.describe.serial('Subscription Switch to a Free Plan', () => {
   });
 
   test('MC-076 - Switching to a free plan completes at $0', async ({ page, adminPage, emailPage }) => {
+    // Two full checkouts: over the default 240s on a site that also loads PayPal's card fields.
+    test.setTimeout(360_000);
     test.skip(!free || !config.products.subscriptionBasic, 'No "Free" plan (plan attribute "Free", $0 a month) on the Basic product: nothing to switch to.');
     await switchCheckoutMode('classic');
     const { ctx: opened, email } = await checkoutSubscription({ page, adminPage, emailPage }, config, {
