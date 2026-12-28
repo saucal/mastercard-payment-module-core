@@ -1208,7 +1208,7 @@ export async function assertCaptureOperationLog(expected: {
  * present, which stores the card and opens an agreement; and later charges, with
  * no payer, that reference it. This checks the first half. `apiOperation` is the
  * operation that carried the agreement — VERIFY for a pre-order charged on
- * release, PAY for a subscription's first payment.
+ * release or a switch with nothing to pay, PAY for a subscription's first payment.
  */
 export async function assertAgreementLog(expected: {
   payDate: string;
@@ -1216,7 +1216,7 @@ export async function assertAgreementLog(expected: {
   transactionId: string;
   apiOperation: 'PAY' | 'VERIFY';
   agreementId: string;
-  agreementType?: 'RECURRING' | 'UNSCHEDULED';
+  agreementType: 'RECURRING' | 'UNSCHEDULED';
 }): Promise<void> {
   const allLogs = await getLogs(expected.payDate, '', expected.logOffset);
   const log = (allLogs.logs[0]?.content ?? []).find(
@@ -1233,7 +1233,7 @@ export async function assertAgreementLog(expected: {
 
 /**
  * Assert a merchant-initiated charge: the stored card, charged with no payer
- * present, under the agreement the checkout opened.
+ * present, under an agreement a payment with the payer present opened.
  *
  * `agreement.type` is checked on purpose. The gateway rejects a merchant-initiated
  * PAY that carries `agreement.id` without it — "Field agreement.type must be

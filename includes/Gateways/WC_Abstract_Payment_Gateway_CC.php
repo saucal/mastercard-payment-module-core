@@ -876,10 +876,11 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 			/*
 			 * storedOnFile is read per agreement, not per card.
 			 *
-			 * A payment that carries an agreement.id opens that agreement's series
-			 * (a subscription's first checkout, a plan switch, a renewal the customer
-			 * pays, a pre-order), and the gateway only accepts it as TO_BE_STORED -
-			 * even when the payer picked a card they saved long before. With STORED
+			 * A payment here that carries an agreement.id opens that agreement's
+			 * series (a subscription's first checkout, a plan switch, a renewal the
+			 * customer pays, a pre-order) or moves it to another card (a change of
+			 * payment method). The gateway only accepts it as TO_BE_STORED - even
+			 * when the payer picked a card they saved long before. With STORED
 			 * it reads "subsequent payment in a series" and rejects the
 			 * cardholder-initiated source: "Value 'INTERNET' is invalid. Field
 			 * transaction.source must be set to MERCHANT ...". Probed 2026-09-30:

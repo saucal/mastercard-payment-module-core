@@ -246,7 +246,7 @@ with the id block passed in (13 for classic, 20 for blocks).
   extra variations MC-074..076 need ("Yearly", "Free") and that MC-075 needs
   `PRODUCT_SUBSCRIPTION` billed monthly.
 - **Suite 18**: "Accept Early Renewal Payments" on; without it there is no "Renew
-  now" link: MC-065 fails and MC-073 skips.
+  now" link: MC-065 fails, which stops MC-068..071, and MC-073 skips.
 - **Suite 23** needs nothing beyond the subscription product. To make a renewal
   fail it swaps the subscription's stored token for one the gateway refuses,
   because no test card is stored successfully and declines only later.

@@ -303,7 +303,9 @@ trait Subscriptions {
 	 * agreement keeps the switch to a single payment with a single 3DS
 	 * challenge, exactly like the first checkout.
 	 *
-	 * So does a renewal the customer pays: see is_payer_paid_renewal().
+	 * So does a renewal the customer pays: see is_payer_paid_renewal(). A
+	 * change of payment method establishes none: it verifies the new card under
+	 * the current agreement.
 	 *
 	 * @param WC_Subscription $subscription Subscription object.
 	 * @param WC_Order|null   $order        The order being paid.
@@ -431,9 +433,10 @@ trait Subscriptions {
 		}
 
 		/**
-		 * The expiry is sent only where the agreement is established.
+		 * A real end date is sent on every operation. Without one, an expiry is
+		 * sent only where the agreement is established.
 		 *
-		 * Payments omit it. Mastercard Gateway Support, 2026-09: for agreements
+		 * Payments then omit it. Mastercard Gateway Support, 2026-09: for agreements
 		 * with no contractual end, expiryDate and numberOfPayments "should not be
 		 * provided" - which, they later clarified, refers to PAYMENT transactions.
 		 *

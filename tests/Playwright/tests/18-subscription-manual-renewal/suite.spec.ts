@@ -36,7 +36,8 @@ import { billing } from '../../fixtures/billing';
  * merchant-initiated under it. The suite exists to hold both sides of that line.
  *
  * Needs WooCommerce Subscriptions "Accept Early Renewal Payments" on; without it
- * there is no "Renew now" link: MC-065 fails and MC-073 skips.
+ * there is no "Renew now" link: MC-065 fails, which stops MC-068..071, and
+ * MC-073 skips.
  */
 
 const SETTINGS = {

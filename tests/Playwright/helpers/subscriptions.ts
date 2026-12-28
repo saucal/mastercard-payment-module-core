@@ -1,11 +1,12 @@
 /**
- * WooCommerce Subscriptions primitives for suites 16-18.
+ * WooCommerce Subscriptions primitives for suites 16-18 and 23.
  *
  * A subscription is a stored-credential flow: the first payment is
- * cardholder-initiated and opens a RECURRING agreement, and every renewal is a
- * merchant-initiated charge against it with no payer present. The generic
- * agreement and merchant-initiated assertions live in assertions.ts; this holds
- * what only subscriptions need.
+ * cardholder-initiated and opens a RECURRING agreement, and every automatic
+ * renewal is a merchant-initiated charge against the current one with no payer
+ * present. A plan switch, or a renewal the customer pays, opens a new one. The
+ * generic agreement and merchant-initiated assertions live in assertions.ts;
+ * this holds what only subscriptions need.
  */
 
 import { Page, expect } from '@playwright/test';
@@ -33,7 +34,7 @@ export async function expectedPaymentFrequency(subscriptionId: string): Promise<
   return map[sub.billing_period] ?? 'OTHER';
 }
 
-/** The agreement id the gateway plugin derives from a subscription. */
+/** The agreement a subscription's first checkout establishes. */
 export function subscriptionAgreementId(slug: string, subscriptionId: string): string {
   return `${slug}_subscription-order-${subscriptionId}`;
 }
