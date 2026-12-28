@@ -1215,21 +1215,8 @@ export async function assertAgreementLog(expected: {
   logOffset: number;
   transactionId: string;
   apiOperation: 'PAY' | 'VERIFY';
-  /**
-   * null asserts the request carries no agreement at all: a payment the payer
-   * makes on a renewal order ("Renew now", or paying a failed renewal) must not
-   * reuse the subscription's agreement, because the gateway then treats it as
-   * the next payment in that series and demands transaction.source MERCHANT.
-   */
-  agreementId: string | null;
+  agreementId: string;
   agreementType?: 'RECURRING' | 'UNSCHEDULED';
-  /**
-   * TO_BE_STORED (the default) whenever the payment opens an agreement, even
-   * with a card saved earlier: the gateway reads storedOnFile per agreement.
-   * STORED when the payer picks a saved card for a payment with no agreement
-   * (an early renewal).
-   */
-  storedOnFile?: 'TO_BE_STORED' | 'STORED';
 }): Promise<void> {
   const allLogs = await getLogs(expected.payDate, '', expected.logOffset);
   const log = (allLogs.logs[0]?.content ?? []).find(
@@ -1238,14 +1225,10 @@ export async function assertAgreementLog(expected: {
       && l.response?.body?.result === 'SUCCESS',
   );
   expect(log, `${expected.apiOperation} log not found`).toBeTruthy();
-  if (expected.agreementId === null) {
-    expect(log!.request.body.agreement, 'a payer-made renewal must not carry the subscription agreement').toBeUndefined();
-    expect(log!.request.body.transaction?.source).toBe('INTERNET');
-  } else {
-    expect(log!.request.body.agreement?.id).toBe(expected.agreementId);
-    expect(log!.request.body.agreement?.type).toBe(expected.agreementType);
-  }
-  expect(log!.request.body.sourceOfFunds?.provided?.card?.storedOnFile).toBe(expected.storedOnFile ?? 'TO_BE_STORED');
+  expect(log!.request.body.agreement?.id).toBe(expected.agreementId);
+  expect(log!.request.body.agreement?.type).toBe(expected.agreementType);
+  // Even with a card saved earlier: the gateway reads storedOnFile per agreement.
+  expect(log!.request.body.sourceOfFunds?.provided?.card?.storedOnFile).toBe('TO_BE_STORED');
 }
 
 /**

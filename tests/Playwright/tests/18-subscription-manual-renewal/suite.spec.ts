@@ -30,14 +30,13 @@ import { billing } from '../../fixtures/billing';
  * Covers a customer renewing early from My Account, and the automatic renewal
  * after it.
  *
- * The early renewal is the one subscription payment that is cardholder-
- * initiated: the customer clicks "Renew now" and goes through checkout, with a
- * session and 3DS, paying with the card they saved on the first payment. It
- * establishes a new agreement, and the automatic renewal that follows is
+ * The early renewal is cardholder-initiated: the customer clicks "Renew now" and
+ * goes through checkout, with a session and 3DS, paying with the card they saved
+ * on the first payment. It opens a new agreement, and the automatic renewal is
  * merchant-initiated under it. The suite exists to hold both sides of that line.
  *
  * Needs WooCommerce Subscriptions "Accept Early Renewal Payments" on; without it
- * there is no "Renew now" link and MC-065 and MC-073 skip.
+ * there is no "Renew now" link: MC-065 fails and MC-073 skips.
  */
 
 const SETTINGS = {
@@ -123,7 +122,6 @@ test.describe.serial('Subscription Manual Renewal', () => {
       apiOperation: 'PAY',
       agreementId: earlyAgreement.id,
       agreementType: 'RECURRING',
-      storedOnFile: 'TO_BE_STORED',
     });
 
     // Renewal orders get Subscriptions' own emails; verifyOrderEmails knows them.
@@ -173,7 +171,6 @@ test.describe.serial('Subscription Manual Renewal', () => {
       apiOperation: 'PAY',
       agreementId: subscriptionAgreementId(config.paymentMethodSlug, ctx.subscriptionId!),
       agreementType: 'RECURRING',
-      storedOnFile: 'TO_BE_STORED',
     });
   });
 

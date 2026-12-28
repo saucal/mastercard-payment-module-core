@@ -144,7 +144,7 @@ export async function assertSubscriptionAgreement(expected: {
  * authenticate, so without that exemption it would be sent for 3DS and decline.
  *
  * `ctx` is the checkout that opened the subscription: its gateway order is what
- * the renewal must reference.
+ * the renewal must reference, unless `agreement` names a later one.
  */
 export async function assertSubscriptionRenews(
   adminPage: Page,
@@ -152,8 +152,8 @@ export async function assertSubscriptionRenews(
   ctx: CheckoutContext,
   /**
    * The agreement renewals run under, when it is not the first checkout's: a
-   * plan switch establishes a new agreement, and renewals then reference the
-   * switch's gateway order.
+   * plan switch, or a renewal the customer pays, establishes a new agreement,
+   * and renewals then reference that order's gateway order.
    */
   agreement?: { id: string; referenceOrderId: string },
 ): Promise<string> {

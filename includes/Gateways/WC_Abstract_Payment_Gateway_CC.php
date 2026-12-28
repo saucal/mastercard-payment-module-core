@@ -877,20 +877,21 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 			 * storedOnFile is read per agreement, not per card.
 			 *
 			 * A payment that carries an agreement.id opens that agreement's series
-			 * (a subscription's first checkout, a plan switch, a pre-order), and the
-			 * gateway only accepts it as TO_BE_STORED - even when the payer picked a
-			 * card they saved long before. With STORED it reads "subsequent payment
-			 * in a series" and rejects the cardholder-initiated source: "Value
-			 * 'INTERNET' is invalid. Field transaction.source must be set to
-			 * MERCHANT ...". Probed 2026-09-30: same stored token, a never-used
-			 * agreement.id, STORED rejected, TO_BE_STORED approved.
+			 * (a subscription's first checkout, a plan switch, a renewal the customer
+			 * pays, a pre-order), and the gateway only accepts it as TO_BE_STORED -
+			 * even when the payer picked a card they saved long before. With STORED
+			 * it reads "subsequent payment in a series" and rejects the
+			 * cardholder-initiated source: "Value 'INTERNET' is invalid. Field
+			 * transaction.source must be set to MERCHANT ...". Probed 2026-09-30:
+			 * same stored token, a never-used agreement.id, STORED rejected,
+			 * TO_BE_STORED approved.
 			 *
 			 * Without an agreement, a card the payer picked from their saved
-			 * methods is STORED even when the cart forces saving. After a 3DS
-			 * challenge this runs in the callback, where the posted token is gone;
-			 * the choice was stored on the order before the challenge. The
-			 * session-derived token stays last: during a new-card checkout the
-			 * session can already carry one, and that case really is TO_BE_STORED.
+			 * methods is STORED. After a 3DS challenge this runs in the callback,
+			 * where the posted token is gone; the choice was stored on the order
+			 * before the challenge. The session-derived token stays last: during a
+			 * new-card checkout the session can already carry one, and that case
+			 * really is TO_BE_STORED.
 			 */
 			$opens_agreement          = ! empty( $payment_data['agreement']['id'] );
 			$paying_with_saved_method = $this->is_saved_payment_method()
