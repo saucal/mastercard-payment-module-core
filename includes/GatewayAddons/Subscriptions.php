@@ -139,11 +139,12 @@ trait Subscriptions {
 	 */
 	public function maybe_add_subscription_payment_data( $payment_data, $order ) {
 		$subscription = $this->get_subscription_object( $order );
-		if ( ! $subscription instanceof WC_Subscription || $this->is_payer_paid_renewal( $order ) ) {
+		if ( ! $subscription instanceof WC_Subscription ) {
 			return $payment_data;
 		}
 
-		$api_operation = 'PAY';
+		// A renewal the customer pays follows the Payment Capture setting.
+		$api_operation = $this->is_payer_paid_renewal( $order ) ? $payment_data['apiOperation'] : 'PAY';
 		/**
 		 * If we're adding a card for the subscription, we're likely changing payment method.
 		 * Alternatively, there's also the case where the total for the order is zero
@@ -216,11 +217,16 @@ trait Subscriptions {
 	 */
 	public function maybe_add_subscription_authentication_data( $payment_data, $order ) {
 		$subscription = $this->get_subscription_object( $order );
-		if ( ! $subscription instanceof WC_Subscription || $this->is_payer_paid_renewal( $order ) ) {
+		if ( ! $subscription instanceof WC_Subscription ) {
 			return $payment_data;
 		}
 
 		$payment_data['agreement'] = array_filter( $this->get_agreement_data( $subscription, true, $order ) );
+
+		// A renewal is authenticated for what it charges, even on a plan that began with a free trial.
+		if ( $this->is_payer_paid_renewal( $order ) ) {
+			return $payment_data;
+		}
 
 		$has_free_trial = $this->order_contains_free_trial( $subscription ) || ( class_exists( 'WC_Subscriptions_Cart' ) && WC_Subscriptions_Cart::cart_contains_free_trial() );
 		// AUTHENTICATE_PAYER rejects amount 0, so a switch that costs nothing now
@@ -244,15 +250,13 @@ trait Subscriptions {
 	 * Whether the payer is paying a renewal order themselves: "Renew now", or
 	 * paying a failed renewal from My Account.
 	 *
-	 * Such a payment must not carry the subscription's agreement. The gateway
-	 * treats any payment reusing an agreement.id as the next one in that series
-	 * and rejects it unless transaction.source is MERCHANT — but the payer is
-	 * present and authenticating, so it is INTERNET. It goes as a plain
-	 * cardholder-initiated payment instead; the automatic renewals keep the
-	 * agreement through process_subscription_payment(), not these filters.
-	 *
-	 * A plan switch is different: it establishes a new agreement of its own
-	 * (see agreement_id_for_order()), so it goes through these filters.
+	 * Such a payment must not carry the subscription's current agreement. The
+	 * gateway treats any payment reusing an agreement.id as the next one in that
+	 * series and rejects it unless transaction.source is MERCHANT — but the payer
+	 * is present and authenticating, so it is INTERNET. It establishes a new
+	 * agreement instead, as a plan switch does (see agreement_id_for_order()):
+	 * the gateway only charges, merchant-initiated, the card its agreement was
+	 * last paid with, and the payer may be paying with another one.
 	 *
 	 * @param WC_Order|null $order Order object.
 	 * @return bool
@@ -276,8 +280,8 @@ trait Subscriptions {
 	/**
 	 * The agreement a subscription's renewals currently run under.
 	 *
-	 * Set when a plan switch establishes a new agreement; until then it is the
-	 * one the subscription's first checkout established.
+	 * Set when a plan switch, or a renewal the customer pays, establishes a new
+	 * agreement; until then it is the one the first checkout established.
 	 *
 	 * @param WC_Subscription $subscription Subscription object.
 	 * @return string
@@ -299,6 +303,8 @@ trait Subscriptions {
 	 * agreement keeps the switch to a single payment with a single 3DS
 	 * challenge, exactly like the first checkout.
 	 *
+	 * So does a renewal the customer pays: see is_payer_paid_renewal().
+	 *
 	 * @param WC_Subscription $subscription Subscription object.
 	 * @param WC_Order|null   $order        The order being paid.
 	 * @return string
@@ -306,6 +312,10 @@ trait Subscriptions {
 	protected function agreement_id_for_order( $subscription, $order = null ) {
 		if ( $this->is_switch_order( $order ) ) {
 			return $this->unique_subscription_id( $subscription ) . '-switch-' . $order->get_id();
+		}
+
+		if ( $this->is_payer_paid_renewal( $order ) ) {
+			return $this->unique_subscription_id( $subscription ) . '-renewal-' . $order->get_id();
 		}
 
 		return $this->current_agreement_id( $subscription );
@@ -960,7 +970,7 @@ trait Subscriptions {
 				'amountVariability' => 'FIXED',
 			),
 			// The gateway order that established the current agreement: the first
-			// checkout, or the latest plan switch.
+			// checkout, or the latest plan switch or renewal the customer paid.
 			$subscription->get_meta( 'PAYMENTS_CORE_HOOK_PREFIX_agreement_reference_order_id' ) ?: $this->unique_order_id( $parent_order ),
 			$payment_token
 		);
@@ -993,6 +1003,13 @@ trait Subscriptions {
 		// TODO: Consider revising this behavior in the future.
 		$subscription->add_payment_token( $payment_token->get_id() );
 		$subscription->update_meta_data( 'PAYMENTS_CORE_HOOK_PREFIX_payment_token', $payment_token->get_token() );
+
+		// The card and the agreement it was paid under change together: the
+		// gateway rejects a renewal that mixes one with another's.
+		if ( $this->is_payer_paid_renewal( $order ) ) {
+			$subscription->update_meta_data( 'PAYMENTS_CORE_HOOK_PREFIX_agreement_id', $this->agreement_id_for_order( $subscription, $order ) );
+			$subscription->update_meta_data( 'PAYMENTS_CORE_HOOK_PREFIX_agreement_reference_order_id', $this->unique_order_id( $order ) );
+		}
 		$subscription->save();
 	}
 

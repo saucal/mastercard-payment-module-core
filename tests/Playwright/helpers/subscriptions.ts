@@ -38,6 +38,11 @@ export function subscriptionAgreementId(slug: string, subscriptionId: string): s
   return `${slug}_subscription-order-${subscriptionId}`;
 }
 
+/** The agreement a renewal the customer pays establishes, which later renewals run under. */
+export function renewalAgreementId(slug: string, subscriptionId: string, renewalOrderNumber: string): string {
+  return `${subscriptionAgreementId(slug, subscriptionId)}-renewal-${renewalOrderNumber}`;
+}
+
 /**
  * Fail unless the product is a WooCommerce subscription.
  *

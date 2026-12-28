@@ -202,7 +202,8 @@ Three installs bring that down proportionally.
   plus DCC-020..026 from the shared card factory.
 - **23** (subscription lifecycle) — one subscription run through refunds of its
   parent and renewal orders, a declined payment-method change, a declined
-  renewal, the customer paying it, and the customer cancelling (MC-080..087).
+  renewal, the customer paying it with a new card, the automatic renewal after
+  that, and the customer cancelling (MC-080..088).
   Serial: every case depends on MC-080's subscription.
 
 Four cases in that factory are deliberately inverted or skipped in blocks,
