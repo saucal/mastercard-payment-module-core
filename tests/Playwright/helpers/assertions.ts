@@ -1207,8 +1207,7 @@ export async function assertCaptureOperationLog(expected: {
  * A stored-credential flow is two transactions: the checkout, with the payer
  * present, which stores the card and opens an agreement; and later charges, with
  * no payer, that reference it. This checks the first half. `apiOperation` is the
- * operation that carried the agreement — VERIFY for a pre-order charged on
- * release or a switch with nothing to pay, PAY for a subscription's first payment.
+ * operation that carried the agreement: PAY, or VERIFY when nothing is charged yet.
  */
 export async function assertAgreementLog(expected: {
   payDate: string;
@@ -1251,7 +1250,7 @@ export async function assertMerchantInitiatedPaymentLog(expected: {
   currency?: string;
   agreementId: string;
   agreementType: 'RECURRING' | 'UNSCHEDULED';
-  /** The checkout's gateway order, which the charge must point back to. */
+  /** The gateway order that opened the agreement, which the charge must point back to. */
   referenceOrderId: string;
   /**
    * The SCA exemption the gateway should grant. RECURRING_PAYMENT for a
