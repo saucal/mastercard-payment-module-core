@@ -142,7 +142,8 @@ test.describe.serial('Hosted Session - Capture - Classic', () => {
 
     // No agreement here, so a saved card is STORED. With one it is TO_BE_STORED (suite 18).
     const logs: LogEntry[] = (await getLogs(ctx.payDate, '', ctx.logOffset)).logs[0]?.content ?? [];
-    const pay = logs.find((l) => l.request?.body?.apiOperation === 'PAY' && l.response?.body?.result === 'SUCCESS');
+    const pay = logs.find((l) => l.request?.body?.apiOperation === 'PAY'
+      && l.request.url?.includes(ctx.transactionId) && l.response?.body?.result === 'SUCCESS');
     expect(pay, 'PAY log not found').toBeTruthy();
     expect(pay!.request.body.agreement).toBeUndefined();
     expect(pay!.request.body.sourceOfFunds?.provided?.card?.storedOnFile).toBe('STORED');
