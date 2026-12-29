@@ -1,17 +1,19 @@
 import { test, expect } from '../../fixtures/test';
-import { switchCheckoutMode, configureGateway } from '../../helpers/wc-api';
+import { switchCheckoutMode, configureGateway, getLogEntryCount, verifyOrderViaAPI } from '../../helpers/wc-api';
 import { addToCartAndCheckout } from '../../helpers/cart';
 import {
   fillBilling,
   selectPaymentMethod,
+  selectSavedToken,
   clickPlaceOrder,
   getCheckoutError,
 } from '../../helpers/checkout';
-import { fillHostedSessionCC } from '../../helpers/hosted-session';
-import { requireDccOffer } from '../../helpers/dcc';
+import { fillHostedSessionCC, typeNumberAndHoldStore } from '../../helpers/hosted-session';
+import { requireDccOffer, answerDccOffer } from '../../helpers/dcc';
 import { waitForUnblock } from '../../helpers/block-ui';
 import { checkoutHostedSession, assertOrderComplete } from '../../helpers/flows';
 import {
+  assertChargedCard,
   assertDccOrderMeta,
   assertDccReceiptRow,
   assertDccAdminPanel,
@@ -19,6 +21,7 @@ import {
   assertDccQuoteInquiryLog,
 } from '../../helpers/assertions';
 import { navigateToOrder } from '../../helpers/admin-orders';
+import { frontendLogin } from '../../helpers/wp-login';
 import config from '../../plugin-config';
 import { cards } from '../../fixtures/cards';
 import { billing, uniqueEmail } from '../../fixtures/billing';
@@ -191,6 +194,25 @@ test.describe.serial('DCC - Hosted Session (blocks)', () => {
       // Still the one card DCC-009 saved — paying with a token does not add another.
       myAccount: { ...returning, expectedCards: 1 },
     });
+  });
+
+  // === DCC-033: The card form goes away before the typed card is stored ===
+
+  test('DCC-033 - Pay with a saved card while the typed one is being stored', async ({ page }) => {
+    await frontendLogin(page, returning.email, returning.password);
+    const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
+    const payDate = await addToCartAndCheckout(page, config.products.physical);
+    await selectPaymentMethod(page, config, true);
+    await typeNumberAndHoldStore(page, cards.visaFrictionless, config);
+    await selectSavedToken(page, 1);
+
+    expect(await answerDccOffer(page, config, 'accept', 30_000), "the saved card's offer").toBe(true);
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000, waitUntil: 'commit' });
+
+    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+    const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+    await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
   });
 
   // The same currency-specific cards, blocks side.

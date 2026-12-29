@@ -22,7 +22,7 @@ const hostedSessions = {
 			return;
 		}
 		hostedSessions.pluginPrefix = core_gateway_params.pluginPrefix;
-		hostedSessions.$eventProxy = jQuery( '<div>' ); // hacky jQuery event proxy, not attached to DOM, so it won't bubble up to document
+		hostedSessions.$eventProxy ||= jQuery( '<div>' ); // hacky jQuery event proxy, not attached to DOM, so it won't bubble up to document
 
 		if ( ! window.PaymentSession ) {
 			hostedSessions.reInit();
@@ -106,6 +106,13 @@ const hostedSessions = {
 			'checkout_error',
 			hostedSessions.unblockForm
 		);
+		// A saved card is paid with its own session, whose id is in the form when the payment fails.
+		// Put back the id of the card fields, or the next read of it would leave them on the wrong session.
+		jQuery( document.body ).on( 'checkout_error', () => {
+			if ( hostedSessions.sessionId ) {
+				hostedSessions.setSessionId( hostedSessions.sessionId );
+			}
+		} );
 		jQuery( document.body ).on(
 			'update_checkout',
 			hostedSessions.unblockForm
@@ -163,11 +170,23 @@ const hostedSessions = {
 			);
 		}
 
+		// The card fields are new or gone, and a card the old ones were storing will never get its answer.
+		if (
+			! jQuery( hostedSessions.fields().card.number ).data(
+				'configured-scope'
+			)
+		) {
+			hostedSessions.handlePaymentResponse( {
+				status: 'fields_removed',
+			} );
+		}
+
 		if ( ! hostedSessions.isPaymentMethodSelected() ) {
 			return;
 		}
 
 		const savedToken = hostedSessions.isSavedToken();
+		const wasSavedToken = !! hostedSessions.selectedTokenId;
 		hostedSessions.selectedTokenId = savedToken;
 		if ( !! savedToken ) {
 			hostedSessions.dcc.maybeTriggerCurrencyConversion();
@@ -191,6 +210,9 @@ const hostedSessions = {
 				$numberField.data( 'configured-scope' ) ===
 					hostedSessions.paymentScope() )
 		) {
+			if ( wasSavedToken ) {
+				hostedSessions.dcc.maybeTriggerCurrencyConversion();
+			}
 			return;
 		}
 		$numberField.data( 'configured-scope', hostedSessions.paymentScope() );
@@ -493,7 +515,7 @@ const hostedSessions = {
 
 				hostedSessions.queue.shift();
 				const promise = cb();
-				promise.then( resolve ).finally( resolve );
+				promise.then( resolve, reject );
 			};
 			check();
 		} );
@@ -503,23 +525,24 @@ const hostedSessions = {
 
 	updateSession() {
 		return hostedSessions.queuePromise( function () {
+			const tokenId = hostedSessions.isSavedToken();
+			if ( tokenId ) {
+				// Only its own answer will do: payment_response may be for a typed card still being stored,
+				// and paying with that session charges the typed card.
+				return hostedSessions.updateSessionFromToken( tokenId );
+			}
+
 			return new Promise( ( resolve, reject ) => {
-				if ( ! hostedSessions.isSavedToken() ) {
-					try {
-						hostedSessions.lastSessionUpdateResponse = {};
-						PaymentSession.updateSessionFromForm(
-							'card',
-							undefined,
-							hostedSessions.paymentScope()
-						);
-					} catch ( error ) {
-						reject( error );
-						return;
-					}
-				} else {
-					hostedSessions
-						.updateSessionFromToken( hostedSessions.isSavedToken() )
-						.catch( reject );
+				try {
+					hostedSessions.lastSessionUpdateResponse = {};
+					PaymentSession.updateSessionFromForm(
+						'card',
+						undefined,
+						hostedSessions.paymentScope()
+					);
+				} catch ( error ) {
+					reject( error );
+					return;
 				}
 
 				hostedSessions.$eventProxy.one(
@@ -544,16 +567,16 @@ const hostedSessions = {
 	updateSessionFromToken( tokenId ) {
 		return new Promise( ( resolve, reject ) => {
 			const data = {};
-			data[ `${ hostedSessions.pluginPrefix }_session_id` ] =
-				hostedSessions.getSessionId();
 			data[ `${ hostedSessions.pluginPrefix }_token_id` ] = tokenId;
 
 			hostedSessions
 				.ajax( 'update_hosted_session_from_token', data )
 				.done( function ( res ) {
-					hostedSessions.$eventProxy.trigger( 'payment_response', [
-						res.data?.response || res.data,
-					] );
+					if ( ! res?.success ) {
+						reject( res?.data?.message );
+						return;
+					}
+					resolve( res.data.response );
 				} )
 				.fail( function ( xhr ) {
 					reject(
@@ -1446,12 +1469,13 @@ const hostedSessions = {
 
 			hostedSessions.blockFieldset();
 
+			const quotedTokenId = hostedSessions.selectedTokenId;
 			let quotePromise;
 
-			if ( !! hostedSessions.selectedTokenId ) {
+			if ( !! quotedTokenId ) {
 				quotePromise =
 					hostedSessions.dcc.requestCurrencyConversionQuoteSavedToken(
-						hostedSessions.selectedTokenId
+						quotedTokenId
 					);
 			} else {
 				quotePromise =
@@ -1475,6 +1499,12 @@ const hostedSessions = {
 				.finally( function () {
 					hostedSessions.unblockFieldset();
 					hostedSessions.dcc.requesting = false;
+				} )
+				.then( () => {
+					// The payer picked another card meanwhile: get that card's quote.
+					if ( hostedSessions.selectedTokenId !== quotedTokenId ) {
+						return hostedSessions.dcc.maybeTriggerCurrencyConversion();
+					}
 				} );
 
 			return hostedSessions.dcc.requestPromise;
@@ -1741,7 +1771,8 @@ const hostedSessions = {
 								offerText: res.data.offerText || '',
 							} )
 						);
-					} );
+					} )
+					.fail( reject );
 			} );
 		},
 	},

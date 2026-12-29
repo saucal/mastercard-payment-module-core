@@ -123,8 +123,8 @@ test.describe.serial('Hosted Session - Add Payment Method', () => {
       threeDS: 'maybe',
     });
 
-    // Saved-token path: no new session POST and no card-details GET; the
-    // composite derives the session from the UPDATE_SESSION PUT.
+    // Saved-token path: no card-details GET, and a session of its own, which the
+    // composite derives from the PUT that stores the token.
     await assertCaptureLogTrail({
       ...ctx,
       expectSessionPost: false, expectToken: false, expectCardDetailsFetch: false,

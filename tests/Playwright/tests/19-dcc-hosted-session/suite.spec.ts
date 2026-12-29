@@ -1,15 +1,16 @@
 import { test, expect } from '../../fixtures/test';
-import { switchCheckoutMode, configureGateway } from '../../helpers/wc-api';
+import { switchCheckoutMode, configureGateway, getLogEntryCount, verifyOrderViaAPI } from '../../helpers/wc-api';
 import { addToCartAndCheckout } from '../../helpers/cart';
 import {
   fillBilling,
   selectPaymentMethod,
+  selectSavedToken,
   clickPlaceOrder,
   getCheckoutError,
   extractOrderTotal,
 } from '../../helpers/checkout';
-import { fillHostedSessionCC } from '../../helpers/hosted-session';
-import { requireDccOffer, assertNoDccQuote } from '../../helpers/dcc';
+import { fillHostedSessionCC, typeNumberAndHoldStore } from '../../helpers/hosted-session';
+import { requireDccOffer, answerDccOffer, assertNoDccQuote } from '../../helpers/dcc';
 import { waitForUnblock } from '../../helpers/block-ui';
 import {
   checkoutHostedSession,
@@ -18,6 +19,7 @@ import {
 } from '../../helpers/flows';
 import {
   assertOrderReceived,
+  assertChargedCard,
   assertDccOrderMeta,
   assertDccReceiptRow,
   assertDccAdminPanel,
@@ -25,6 +27,7 @@ import {
   assertDccQuoteInquiryLog,
 } from '../../helpers/assertions';
 import { navigateToOrder } from '../../helpers/admin-orders';
+import { frontendLogin } from '../../helpers/wp-login';
 import config from '../../plugin-config';
 import { cards } from '../../fixtures/cards';
 import { billing, uniqueEmail } from '../../fixtures/billing';
@@ -204,6 +207,190 @@ test.describe.serial('DCC - Hosted Session', () => {
       myAccount: { ...returning, expectedCards: 1 },
     });
   });
+
+  // === DCC-028: A quote for a typed card must not make it the card that pays ===
+
+  test('DCC-028 - Quote a new card, then pay with a saved one', async ({ page }) => {
+    /**
+     * Quoting a typed card stores it in the payment session, so with DCC on no
+     * form error is needed for suite 01's MC-090: typing a card was enough.
+     */
+    await frontendLogin(page, returning.email, returning.password);
+    const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
+    const payDate = await addToCartAndCheckout(page, config.products.physical);
+
+    await selectPaymentMethod(page, config, true);
+    await fillHostedSessionCC(page, cards.visaFrictionless, config);
+    const typedQuote = await requireDccOffer(page, config);
+
+    await selectSavedToken(page, 1);
+    await expect
+      .poll(() => requireDccOffer(page, config), { message: 'a new quote, for the saved card', timeout: 30_000 })
+      .not.toBe(typedQuote);
+    expect(await answerDccOffer(page, config, 'accept')).toBe(true);
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000 });
+
+    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+    const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+    await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
+    await assertDccOrderMeta(orderNumber, config, { payerCurrency: PAYER_CURRENCY });
+  });
+
+  // === DCC-029: Back to the typed card, whose quote must come back with it ===
+
+  test('DCC-029 - Back to a typed card gets its own quote', async ({ page }) => {
+    await frontendLogin(page, returning.email, returning.password);
+    const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
+    const payDate = await addToCartAndCheckout(page, config.products.physical);
+    const quoteArea = page.locator(`#${config.paymentMethodSlug}_currency_conversion`);
+
+    await selectPaymentMethod(page, config, true);
+    await fillHostedSessionCC(page, cards.visaFrictionless, config);
+    await expect(quoteArea).toContainText('GBP', { timeout: 30_000 });
+    await selectSavedToken(page, 1);
+    await expect(quoteArea).toContainText(PAYER_CURRENCY, { timeout: 30_000 });
+
+    await selectPaymentMethod(page, config, true);
+    await expect(quoteArea, "the typed card's quote").toContainText('GBP', { timeout: 30_000 });
+    expect(await answerDccOffer(page, config, 'accept')).toBe(true);
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000 });
+
+    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+    const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+    await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: cards.visaFrictionless });
+    await assertDccOrderMeta(orderNumber, config, { payerCurrency: 'GBP' });
+  });
+
+  // === DCC-030: Place order while the typed card is still being stored ===
+
+  test('DCC-030 - Pay with a saved card while the typed one is being stored', async ({ page }) => {
+    await frontendLogin(page, returning.email, returning.password);
+    const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
+    const payDate = await addToCartAndCheckout(page, config.products.physical);
+    await selectPaymentMethod(page, config, true);
+
+    // No conversion offer for this card, so nothing but the session stops it being charged.
+    await fillHostedSessionCC(page, { ...cards.mastercard3, year: '38' }, config);
+    await expect(page.locator(`#${config.paymentMethodSlug}_dcc_request_id`)).not.toHaveValue('', { timeout: 30_000 });
+
+    // Hold the typed card's next update until the saved card's session is asked for, and let it answer first.
+    let release = () => {};
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const isCardUpdate = (url: string, method: string) => method === 'PUT' && /\/form\/version\/.*\/session\//.test(url);
+    await page.route(/\/form\/version\/.*\/session\//, async (route) => {
+      if (isCardUpdate(route.request().url(), route.request().method())) await released;
+      await route.continue();
+    });
+    await page.route(/update_hosted_session_from_token/, async (route) => {
+      const stored = page.waitForResponse((r) => isCardUpdate(r.url(), r.request().method()));
+      release();
+      await stored;
+      await page.waitForTimeout(1000);
+      await route.continue();
+    }, { times: 1 });
+
+    const updating = page.waitForRequest((r) => isCardUpdate(r.url(), r.method()));
+    // Correct the year, which stores the whole card again.
+    const iframes = page.locator(config.mpgsIframePattern);
+    for (let n = 0; n < await iframes.count(); n++) {
+      const year = iframes.nth(n).contentFrame().locator('#expiryYear');
+      if (await year.count() && await year.isVisible()) await year.focus();
+    }
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type(cards.mastercard3.year);
+    await page.keyboard.press('Tab');
+    await updating;
+    await page.locator('li.woocommerce-SavedPaymentMethods-token > label').first().click();
+    await page.locator('#place_order').click();
+
+    await expect(page.locator('.woocommerce-error').first(), "the saved card's own offer").toContainText(/conversion offer/, { timeout: 30_000 });
+    expect(await answerDccOffer(page, config, 'accept')).toBe(true);
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000 });
+
+    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+    const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+    await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
+  });
+
+  // === DCC-031: The offer follows the card selected when it arrives ===
+
+  test('DCC-031 - Back to the saved card while the typed one is quoted', async ({ page }) => {
+    await frontendLogin(page, returning.email, returning.password);
+    const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
+    const payDate = await addToCartAndCheckout(page, config.products.physical);
+    const quoteArea = page.locator(`#${config.paymentMethodSlug}_currency_conversion`);
+    const savedCard = page.locator('li.woocommerce-SavedPaymentMethods-token > label').first();
+
+    await selectPaymentMethod(page, config, true);
+    await fillHostedSessionCC(page, cards.visaFrictionless, config);
+    await expect(quoteArea).toContainText('GBP', { timeout: 30_000 });
+    await savedCard.click();
+    await expect(quoteArea).toContainText(PAYER_CURRENCY, { timeout: 30_000 });
+
+    // Hold the typed card's new quote until the saved card is selected again.
+    let release = () => {};
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(/paymentOptionsInquiry/, async (route) => {
+      await released;
+      await route.continue();
+    });
+    const quoting = page.waitForRequest(/paymentOptionsInquiry/);
+    await page.locator(`label[for="wc-${config.paymentMethodSlug}-payment-token-new"]`).click();
+    await quoting;
+    await savedCard.click();
+    const quoted = page.waitForResponse(/paymentOptionsInquiry/);
+    release();
+    await quoted;
+
+    await expect(quoteArea, "the saved card's quote").toContainText(PAYER_CURRENCY, { timeout: 30_000 });
+    expect(await answerDccOffer(page, config, 'accept')).toBe(true);
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000 });
+
+    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+    const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+    await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
+    await assertDccOrderMeta(orderNumber, config, { payerCurrency: PAYER_CURRENCY });
+  });
+
+  // === DCC-032, DCC-034: The card fields are replaced before the typed card is stored ===
+
+  for (const { id, title, pickSavedFirst } of [
+    { id: 'DCC-032', title: 'Pay with a saved card after the typed one lost its fields', pickSavedFirst: true },
+    { id: 'DCC-034', title: 'New card fields replaced while storing the card do not freeze', pickSavedFirst: false },
+  ]) {
+    test(`${id} - ${title}`, async ({ page }) => {
+      await frontendLogin(page, returning.email, returning.password);
+      const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
+      const payDate = await addToCartAndCheckout(page, config.products.physical);
+      const savedCard = page.locator('li.woocommerce-SavedPaymentMethods-token > label').first();
+      await selectPaymentMethod(page, config, true);
+      await typeNumberAndHoldStore(page, cards.visaFrictionless, config);
+      const sessionId = await page.locator(`#${config.paymentMethodSlug}_session_id`).inputValue();
+      if (pickSavedFirst) await savedCard.click();
+
+      // A new postcode renders the payment box again.
+      const rendered = page.waitForResponse(/wc-ajax=update_order_review/);
+      await page.locator('#billing_postcode').clear();
+      await page.locator('#billing_postcode').pressSequentially('33127');
+      await page.keyboard.press('Tab');
+      // Fields of another session are set up in another order, which hides the freeze.
+      expect(await (await rendered).text(), 'fields for the same session').toContain(sessionId);
+
+      // A frozen payment box takes no clicks.
+      if (!pickSavedFirst) await savedCard.click({ timeout: 30_000 });
+      expect(await answerDccOffer(page, config, 'accept', 30_000), "the saved card's offer").toBe(true);
+      await clickPlaceOrder(page);
+      await page.waitForURL(/order-received/, { timeout: 60000 });
+
+      const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+      const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+      await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
+    });
+  }
 
   // === DCC-005: Setting off ⇒ no quote at all ===
 

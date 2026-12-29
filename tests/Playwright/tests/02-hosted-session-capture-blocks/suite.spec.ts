@@ -1,12 +1,17 @@
-import { test } from '../../fixtures/test';
-import { switchCheckoutMode, configureGateway } from '../../helpers/wc-api';
+import { test, expect } from '../../fixtures/test';
+import { switchCheckoutMode, configureGateway, getLogEntryCount, verifyOrderViaAPI } from '../../helpers/wc-api';
 import { checkoutHostedSession, assertOrderComplete } from '../../helpers/flows';
-import { assertCaptureLogTrail, expectedOrderStatus } from '../../helpers/assertions';
+import { assertCaptureLogTrail, assertChargedCard, expectedOrderStatus } from '../../helpers/assertions';
+import { addToCartAndCheckout } from '../../helpers/cart';
+import { selectPaymentMethod, selectSavedToken, clickPlaceOrder } from '../../helpers/checkout';
+import { fillHostedSessionCC } from '../../helpers/hosted-session';
+import { handle3DSChallenge } from '../../helpers/three-ds';
+import { frontendLogin } from '../../helpers/wp-login';
 import config from '../../plugin-config';
 import { cards, fourDigits } from '../../fixtures/cards';
 import { billing, uniqueEmail } from '../../fixtures/billing';
 
-// Five cases, not suite 01's seven: blocks has no MC-006 and no MC-007, and its
+// Not suite 01's cases: blocks has no MC-006 and no MC-007, and its
 // MC-010 is "pay with the saved CC" (one card) where 01's MC-010 is "pay with the
 // SECOND saved CC" (two cards). Deliberately not merged into 01's shape — the
 // coverage differs, and a shared factory would silently level it.
@@ -153,8 +158,8 @@ test.describe.serial('Hosted Session - Capture - Blocks', () => {
       threeDS: 'maybe',
     });
 
-    // Saved-token path: no new session POST, no card-details GET; the session
-    // may be empty in the DOM, so the composite derives it from the PUT log.
+    // Saved-token path: no card-details GET, and a session of its own that is not
+    // in the DOM, so the composite derives it from the PUT that stores the token.
     await assertCaptureLogTrail({
       ...ctx,
       expectSessionPost: false, expectToken: false, expectCardDetailsFetch: false,
@@ -165,5 +170,45 @@ test.describe.serial('Hosted Session - Capture - Blocks', () => {
       note: 'captured',
       myAccount: { ...returning, ...oneCard },
     });
+  });
+
+  // === MC-093: A saved card after a failed attempt with a typed one ===
+
+  test('MC-093 - New card, checkout error, then a saved card', async ({ page }) => {
+    /**
+     * Suite 01's MC-090 in blocks. Blocks catches an empty field before it
+     * stores the card in the payment session, so the error has to come from the
+     * server: the first order request is answered with one.
+     */
+    await frontendLogin(page, returning.email, returning.password);
+    const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
+    const payDate = await addToCartAndCheckout(page, config.products.physical);
+
+    await selectPaymentMethod(page, config, true);
+    await fillHostedSessionCC(page, cards.mastercard2, config);
+    let refused = false;
+    await page.route(/wc\/store\/v1\/(checkout|batch)/, async (route) => {
+      if (refused || route.request().method() !== 'POST' || !route.request().url().includes('checkout')) {
+        await route.fallback();
+        return;
+      }
+      refused = true;
+      await route.fulfill({
+        status: 400,
+        json: { code: 'test_error', message: 'Refused by the test', data: { status: 400 } },
+      });
+    });
+    await clickPlaceOrder(page);
+    expect(refused, 'the first order request was refused').toBe(true);
+
+    await selectSavedToken(page, 1);
+    await clickPlaceOrder(page, { force: true });
+    await page.waitForURL(/acs|3ds|threedsecure|prompt|order-received/i, { timeout: 60000, waitUntil: 'commit' });
+    if (!/order-received/.test(page.url())) await handle3DSChallenge(page);
+    await page.waitForURL(/order-received/, { timeout: 60000, waitUntil: 'commit' });
+
+    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+    const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+    await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: cards.visaChallenge });
   });
 });

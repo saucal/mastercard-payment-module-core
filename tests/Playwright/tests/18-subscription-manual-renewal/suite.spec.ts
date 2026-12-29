@@ -109,7 +109,7 @@ test.describe.serial('Subscription Manual Renewal', () => {
       referenceOrderId: ctx.transactionId,
     };
 
-    // Saved-token path: no new session POST, no card-details fetch, no new token.
+    // Saved-token path: a session of its own, no card-details fetch, no new token.
     await assertCaptureLogTrail({
       ...ctx,
       expectSessionPost: false, expectToken: false, expectCardDetailsFetch: false,

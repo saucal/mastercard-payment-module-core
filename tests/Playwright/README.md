@@ -190,7 +190,8 @@ Three installs bring that down proportionally.
 - **18** (early renewal and payment-method change) — ported. MC-065, MC-068..073,
   MC-089.
 - **19** (DCC, hosted session, classic) — green. DCC-001..006 on
-  visaFrictionless/GBP, plus DCC-013..019 from the shared card factory.
+  visaFrictionless/GBP, DCC-027..032 and DCC-034 on saved cards, plus DCC-013..019 from the
+  shared card factory.
 - **20** (pre-orders) — green. PO-005 is a deliberate `test.fail()`: it documents
   a real gateway bug, so it turns **red when the bug is fixed**. See the Task 9
   notes in `docs/superpowers/plans/2026-08-13-v2-dcc-preorders-test-suites.md`.
@@ -199,8 +200,8 @@ Three installs bring that down proportionally.
   inert in that mode.
 - **22** (DCC, hosted session, blocks) — green. Blocks renders the offer area from
   React and validates it client-side, and the server reads a lowercased
-  `dccofferstate`, so almost none of suite 19's code path is shared. DCC-009..012,
-  plus DCC-020..026 from the shared card factory.
+  `dccofferstate`, so almost none of suite 19's code path is shared. DCC-009..012
+  and DCC-033, plus DCC-020..026 from the shared card factory.
 - **23** (subscription lifecycle) — one subscription run through refunds of its
   parent and renewal orders, a declined payment-method change, a declined
   renewal, the customer paying it with a new card, the automatic renewal after

@@ -998,7 +998,7 @@ export interface CaptureLogTrailExpected {
   transactionId: string;
   orderNumber: string | number;
   card: CardData;
-  /** false for saved-token checkouts, which don't POST a new session */
+  /** false for saved-token checkouts, whose session is not the page's: leave `session` empty and the PUT that stores the token names it */
   expectSessionPost: boolean;
   /** true only when the checkout saves a new card */
   expectToken: boolean;
@@ -1068,6 +1068,7 @@ export async function assertCaptureLogTrail(expected: CaptureLogTrailExpected): 
   const sessionPut = sessionGetLogs.logs[0].content.find(
     (l: LogEntry) => l.request?.type === 'PUT'
       && l.response?.body?.session?.updateStatus === 'SUCCESS'
+      && (expected.session || l.request.body?.sourceOfFunds?.token)
   );
   expect(sessionPut, 'UPDATE_SESSION PUT log entry not found').toBeTruthy();
   const resolvedSession: string = expected.session
@@ -1156,6 +1157,18 @@ export async function assertCaptureLogTrail(expected: CaptureLogTrailExpected): 
     apiOperation, session: resolvedSession, total: expected.total, currency,
     transactionId: expected.transactionId, orderNumber: expected.orderNumber, card: expected.card,
   });
+}
+
+/** Assert which card the gateway charged for an order, from its successful PAY. */
+export async function assertChargedCard(
+  expected: { payDate: string; logOffset: number; transactionId: string; card: CardData },
+): Promise<void> {
+  const logs: LogEntry[] = (await getLogs(expected.payDate, '', expected.logOffset)).logs[0]?.content ?? [];
+  const pay = logs.find((l) => l.request?.body?.apiOperation === 'PAY'
+    && l.request.url?.includes(expected.transactionId) && l.response?.body?.result === 'SUCCESS');
+  expect(pay, 'PAY log not found').toBeTruthy();
+  expect(pay!.response.body.sourceOfFunds?.provided?.card?.number, 'the card the gateway charged')
+    .toMatch(new RegExp(`${expected.card.number.slice(-4)}$`));
 }
 
 /** {@link assertCaptureLogTrail} inputs, minus the operation this pins. */

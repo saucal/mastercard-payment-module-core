@@ -182,3 +182,15 @@ export async function fillHostedSessionCCPartial(
   await page.keyboard.press('Tab');
   await page.waitForTimeout(500);
 }
+
+/** Type a card number and keep the gateway from answering the request that stores it. */
+export async function typeNumberAndHoldStore(page: Page, card: CardData, config: PluginConfig): Promise<void> {
+  const frame = await findFieldFrame(page, config, 'number');
+  await page.route(/\/form\/version\/.*\/session\//, async (route) => {
+    if (route.request().method() !== 'PUT') await route.continue();
+  });
+  const storing = page.waitForRequest((r) => r.method() === 'PUT' && /\/form\/version\/.*\/session\//.test(r.url()));
+  await typeIntoMpgsField(page, frame, 'number', card.number);
+  await page.keyboard.press('Tab');
+  await storing;
+}

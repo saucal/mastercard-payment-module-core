@@ -1,7 +1,14 @@
+import type { Page } from '@playwright/test';
 import { test, expect } from '../../fixtures/test';
-import { switchCheckoutMode, configureGateway, getLogs, type LogEntry } from '../../helpers/wc-api';
+import {
+  switchCheckoutMode, configureGateway, getLogs, getLogEntryCount, verifyOrderViaAPI, type LogEntry,
+} from '../../helpers/wc-api';
 import { checkoutHostedSession, assertOrderComplete } from '../../helpers/flows';
-import { assertCaptureLogTrail, expectedOrderStatus } from '../../helpers/assertions';
+import { assertCaptureLogTrail, assertChargedCard, expectedOrderStatus } from '../../helpers/assertions';
+import { addToCartAndCheckout } from '../../helpers/cart';
+import { selectPaymentMethod, selectSavedToken, clickPlaceOrder } from '../../helpers/checkout';
+import { fillHostedSessionCC } from '../../helpers/hosted-session';
+import { frontendLogin } from '../../helpers/wp-login';
 import config from '../../plugin-config';
 import { cards, fourDigits } from '../../fixtures/cards';
 import { billing, uniqueEmail } from '../../fixtures/billing';
@@ -133,8 +140,8 @@ test.describe.serial('Hosted Session - Capture - Classic', () => {
       savedTokenIndex: 1,
     });
 
-    // Saved-token path: no new session POST, no card-details GET; the session
-    // may be empty in the DOM, so the composite derives it from the PUT log.
+    // Saved-token path: no card-details GET, and a session of its own that is not
+    // in the DOM, so the composite derives it from the PUT that stores the token.
     await assertCaptureLogTrail({
       ...ctx,
       expectSessionPost: false, expectToken: false, expectCardDetailsFetch: false,
@@ -221,8 +228,8 @@ test.describe.serial('Hosted Session - Capture - Classic', () => {
       threeDS: 'maybe',
     });
 
-    // Saved-token path: no new session POST, no card-details GET; the session
-    // may be empty in the DOM, so the composite derives it from the PUT log.
+    // Saved-token path: no card-details GET, and a session of its own that is not
+    // in the DOM, so the composite derives it from the PUT that stores the token.
     await assertCaptureLogTrail({
       ...ctx,
       expectSessionPost: false, expectToken: false, expectCardDetailsFetch: false,
@@ -233,5 +240,79 @@ test.describe.serial('Hosted Session - Capture - Classic', () => {
       note: 'captured',
       myAccount: { ...returning, ...twoCards },
     });
+  });
+
+  // === MC-090..092: Changing card after a failed attempt ===
+
+  /** Open the checkout as the returning customer, whose first saved card is MC-006's. */
+  async function openCheckout(page: Page): Promise<{ payDate: string; logOffset: number }> {
+    await frontendLogin(page, returning.email, returning.password);
+    const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
+    return { payDate: await addToCartAndCheckout(page, config.products.physical), logOffset };
+  }
+
+  /** Place the order without a first name, then put it back. */
+  async function failOnFirstName(page: Page): Promise<void> {
+    // An earlier error left on the page would pass for this one, and the name be back before the form is sent.
+    await page.locator('.woocommerce-error').evaluateAll((errors) => errors.forEach((e) => e.remove()));
+    await page.locator('#billing_first_name').fill('');
+    await clickPlaceOrder(page);
+    await expect(page.locator('.woocommerce-error').first()).toContainText(/First name/i, { timeout: 60000 });
+    await page.locator('#billing_first_name').fill(billing.firstName);
+  }
+
+  /** Place the order and return the gateway transaction that paid it. */
+  async function payAndGetTransaction(page: Page): Promise<string> {
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000 });
+    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+    return (await verifyOrderViaAPI(orderNumber, config)).transactionId!;
+  }
+
+  test('MC-090 - New card, form error, then a saved card', async ({ page }) => {
+    /**
+     * The payment session outlives a form error, so it still held the typed
+     * card when the customer picked a saved one, and the gateway charges the
+     * typed card of a session that holds both (ClickUp 1dfmcez8rzq).
+     */
+    const window = await openCheckout(page);
+    await selectPaymentMethod(page, config, true);
+    await fillHostedSessionCC(page, cards.mastercard2, config);
+    await failOnFirstName(page);
+
+    await selectSavedToken(page, 1);
+    const transactionId = await payAndGetTransaction(page);
+    await assertChargedCard({ ...window, transactionId, card: cards.mastercard });
+  });
+
+  test('MC-091 - Back to the typed card without typing it again', async ({ page }) => {
+    const window = await openCheckout(page);
+    await selectPaymentMethod(page, config, true);
+    await fillHostedSessionCC(page, cards.mastercard2, config);
+    await failOnFirstName(page);
+
+    await selectSavedToken(page, 1);
+    await failOnFirstName(page);
+
+    await selectPaymentMethod(page, config, true);
+    const transactionId = await payAndGetTransaction(page);
+    await assertChargedCard({ ...window, transactionId, card: cards.mastercard2 });
+  });
+
+  test('MC-092 - Abandoned 3DS challenge, then a saved card', async ({ page }) => {
+    const window = await openCheckout(page);
+    await selectPaymentMethod(page, config, true);
+    await fillHostedSessionCC(page, cards.mastercard3, config);
+    await clickPlaceOrder(page);
+    await expect(page, 'the challenge page').toHaveURL(/acs|3ds|threedsecure|prompt/i);
+
+    await page.goto('/checkout/');
+    await selectPaymentMethod(page, config, false);
+    await selectSavedToken(page, 1);
+    // The order still carries the abandoned authentication: the first attempt fails and drops it.
+    await clickPlaceOrder(page);
+    await expect(page.locator('.woocommerce-error').first()).toContainText(/payment authentication/i, { timeout: 60000 });
+    const transactionId = await payAndGetTransaction(page);
+    await assertChargedCard({ ...window, transactionId, card: cards.mastercard });
   });
 });
