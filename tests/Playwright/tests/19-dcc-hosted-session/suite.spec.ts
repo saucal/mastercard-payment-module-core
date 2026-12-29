@@ -263,6 +263,58 @@ test.describe.serial('DCC - Hosted Session', () => {
     await assertDccOrderMeta(orderNumber, config, { payerCurrency: 'GBP' });
   });
 
+  // === DCC-030: Place order while the typed card is still being stored ===
+
+  test('DCC-030 - Pay with a saved card while the typed one is being stored', async ({ page }) => {
+    await frontendLogin(page, returning.email, returning.password);
+    const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
+    const payDate = await addToCartAndCheckout(page, config.products.physical);
+    await selectPaymentMethod(page, config, true);
+
+    // No conversion offer for this card, so nothing but the session stops it being charged.
+    await fillHostedSessionCC(page, { ...cards.mastercard3, year: '38' }, config);
+    await expect(page.locator(`#${config.paymentMethodSlug}_dcc_request_id`)).not.toHaveValue('', { timeout: 30_000 });
+
+    // Hold the typed card's next update until the saved card's session is asked for, and let it answer first.
+    let release = () => {};
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const isCardUpdate = (url: string, method: string) => method === 'PUT' && /\/form\/version\/.*\/session\//.test(url);
+    await page.route(/\/form\/version\/.*\/session\//, async (route) => {
+      if (isCardUpdate(route.request().url(), route.request().method())) await released;
+      await route.continue();
+    });
+    await page.route(/update_hosted_session_from_token/, async (route) => {
+      const stored = page.waitForResponse((r) => isCardUpdate(r.url(), r.request().method()));
+      release();
+      await stored;
+      await page.waitForTimeout(1000);
+      await route.continue();
+    }, { times: 1 });
+
+    const updating = page.waitForRequest((r) => isCardUpdate(r.url(), r.method()));
+    // Correct the year, which stores the whole card again.
+    const iframes = page.locator(config.mpgsIframePattern);
+    for (let n = 0; n < await iframes.count(); n++) {
+      const year = iframes.nth(n).contentFrame().locator('#expiryYear');
+      if (await year.count() && await year.isVisible()) await year.focus();
+    }
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type(cards.mastercard3.year);
+    await page.keyboard.press('Tab');
+    await updating;
+    await page.locator('li.woocommerce-SavedPaymentMethods-token > label').first().click();
+    await page.locator('#place_order').click();
+
+    await expect(page.locator('.woocommerce-error').first(), "the saved card's own offer").toContainText(/conversion offer/, { timeout: 30_000 });
+    expect(await answerDccOffer(page, config, 'accept')).toBe(true);
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000 });
+
+    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+    const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+    await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
+  });
+
   // === DCC-005: Setting off ⇒ no quote at all ===
 
   // === DCC-027: Saved card with no offer still reports NOT_AVAILABLE ===

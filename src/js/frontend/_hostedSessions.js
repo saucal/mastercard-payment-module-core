@@ -504,7 +504,7 @@ const hostedSessions = {
 
 				hostedSessions.queue.shift();
 				const promise = cb();
-				promise.then( resolve ).finally( resolve );
+				promise.then( resolve, reject );
 			};
 			check();
 		} );
@@ -514,23 +514,24 @@ const hostedSessions = {
 
 	updateSession() {
 		return hostedSessions.queuePromise( function () {
+			const tokenId = hostedSessions.isSavedToken();
+			if ( tokenId ) {
+				// Only its own answer will do: payment_response may be for a typed card still being stored,
+				// and paying with that session charges the typed card.
+				return hostedSessions.updateSessionFromToken( tokenId );
+			}
+
 			return new Promise( ( resolve, reject ) => {
-				if ( ! hostedSessions.isSavedToken() ) {
-					try {
-						hostedSessions.lastSessionUpdateResponse = {};
-						PaymentSession.updateSessionFromForm(
-							'card',
-							undefined,
-							hostedSessions.paymentScope()
-						);
-					} catch ( error ) {
-						reject( error );
-						return;
-					}
-				} else {
-					hostedSessions
-						.updateSessionFromToken( hostedSessions.isSavedToken() )
-						.catch( reject );
+				try {
+					hostedSessions.lastSessionUpdateResponse = {};
+					PaymentSession.updateSessionFromForm(
+						'card',
+						undefined,
+						hostedSessions.paymentScope()
+					);
+				} catch ( error ) {
+					reject( error );
+					return;
 				}
 
 				hostedSessions.$eventProxy.one(
@@ -560,9 +561,11 @@ const hostedSessions = {
 			hostedSessions
 				.ajax( 'update_hosted_session_from_token', data )
 				.done( function ( res ) {
-					hostedSessions.$eventProxy.trigger( 'payment_response', [
-						res.data?.response || res.data,
-					] );
+					if ( ! res?.success ) {
+						reject( res?.data?.message );
+						return;
+					}
+					resolve( res.data.response );
 				} )
 				.fail( function ( xhr ) {
 					reject(

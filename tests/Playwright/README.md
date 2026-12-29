@@ -190,7 +190,7 @@ Three installs bring that down proportionally.
 - **18** (early renewal and payment-method change) — ported. MC-065, MC-068..073,
   MC-089.
 - **19** (DCC, hosted session, classic) — green. DCC-001..006 on
-  visaFrictionless/GBP, DCC-027..029 on saved cards, plus DCC-013..019 from the
+  visaFrictionless/GBP, DCC-027..030 on saved cards, plus DCC-013..019 from the
   shared card factory.
 - **20** (pre-orders) — green. PO-005 is a deliberate `test.fail()`: it documents
   a real gateway bug, so it turns **red when the bug is fixed**. See the Task 9
