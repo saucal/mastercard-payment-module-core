@@ -237,6 +237,32 @@ test.describe.serial('DCC - Hosted Session', () => {
     await assertDccOrderMeta(orderNumber, config, { payerCurrency: PAYER_CURRENCY });
   });
 
+  // === DCC-029: Back to the typed card, whose quote must come back with it ===
+
+  test('DCC-029 - Back to a typed card gets its own quote', async ({ page }) => {
+    await frontendLogin(page, returning.email, returning.password);
+    const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
+    const payDate = await addToCartAndCheckout(page, config.products.physical);
+    const quoteArea = page.locator(`#${config.paymentMethodSlug}_currency_conversion`);
+
+    await selectPaymentMethod(page, config, true);
+    await fillHostedSessionCC(page, cards.visaFrictionless, config);
+    await expect(quoteArea).toContainText('GBP', { timeout: 30_000 });
+    await selectSavedToken(page, 1);
+    await expect(quoteArea).toContainText(PAYER_CURRENCY, { timeout: 30_000 });
+
+    await selectPaymentMethod(page, config, true);
+    await expect(quoteArea, "the typed card's quote").toContainText('GBP', { timeout: 30_000 });
+    expect(await answerDccOffer(page, config, 'accept')).toBe(true);
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000 });
+
+    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+    const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+    await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: cards.visaFrictionless });
+    await assertDccOrderMeta(orderNumber, config, { payerCurrency: 'GBP' });
+  });
+
   // === DCC-005: Setting off ⇒ no quote at all ===
 
   // === DCC-027: Saved card with no offer still reports NOT_AVAILABLE ===

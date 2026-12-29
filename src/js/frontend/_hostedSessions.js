@@ -175,6 +175,7 @@ const hostedSessions = {
 		}
 
 		const savedToken = hostedSessions.isSavedToken();
+		const wasSavedToken = !! hostedSessions.selectedTokenId;
 		hostedSessions.selectedTokenId = savedToken;
 		if ( !! savedToken ) {
 			hostedSessions.dcc.maybeTriggerCurrencyConversion();
@@ -198,6 +199,9 @@ const hostedSessions = {
 				$numberField.data( 'configured-scope' ) ===
 					hostedSessions.paymentScope() )
 		) {
+			if ( wasSavedToken ) {
+				hostedSessions.dcc.requoteTypedCard();
+			}
 			return;
 		}
 		$numberField.data( 'configured-scope', hostedSessions.paymentScope() );
@@ -1483,6 +1487,31 @@ const hostedSessions = {
 				} );
 
 			return hostedSessions.dcc.requestPromise;
+		},
+
+		// The payer went from a saved card back to the one they had typed: replace the saved card's quote.
+		requoteTypedCard() {
+			if ( ! core_gateway_params.dccEnabled ) {
+				return;
+			}
+
+			// The saved card's quote may still be on its way, and would land on the typed card.
+			Promise.resolve( hostedSessions.dcc.requestPromise )
+				.then( () => {
+					if ( hostedSessions.isSavedToken() ) {
+						return;
+					}
+					hostedSessions.dcc.setQuoteArea( '' );
+					hostedSessions.dcc.setQuoteId( '' );
+					// The last session response may be the saved card's: read the typed card again.
+					hostedSessions.dirtyFields.number = true;
+					return hostedSessions.validateForm();
+				} )
+				.then( ( fieldResults ) => {
+					if ( fieldResults?.card?.number?.isValid ) {
+						hostedSessions.validateCardFields( fieldResults );
+					}
+				} );
 		},
 
 		// The offer can be missing at Place order, e.g. when WooCommerce re-rendered the
