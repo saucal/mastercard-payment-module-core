@@ -764,6 +764,12 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 	 * @throws Exception Exception.
 	 */
 	protected function process_payment_hosted_session( $order, $processing_3ds_callback = false ) {
+		// The posted saved card is kept for later charges, so it must be the payer's own.
+		$posted_token_id = $this->get_current_saved_payment_method();
+		if ( $posted_token_id && ! $this->payment_token()->get_payment_token( $posted_token_id ) ) {
+			throw new Exception( esc_html( __( 'The selected saved card is not available. Please choose another payment method.', '__PAYMENTS_CORE_TEXT_DOMAIN__' ) ) );
+		}
+
 		if ( $processing_3ds_callback ) {
 			$session = null;
 			if ( $this->is_order( $order ) ) {

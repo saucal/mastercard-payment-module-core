@@ -315,4 +315,36 @@ test.describe.serial('Hosted Session - Capture - Classic', () => {
     const transactionId = await payAndGetTransaction(page);
     await assertChargedCard({ ...window, transactionId, card: cards.mastercard });
   });
+
+  // === MC-094: A saved card that is not the customer's ===
+
+  test("MC-094 - A saved card that is not the customer's is refused", async ({ page }) => {
+    /**
+     * The posted id decides which card a subscription or pre-order charges
+     * later, so another customer's id would bill their card (ClickUp
+     * 1dfmcez8ymx). Edited in the request: the page prepares no payment
+     * session for a card the customer does not own.
+     */
+    const { payDate, logOffset } = await openCheckout(page);
+    await selectPaymentMethod(page, config, false);
+    await selectSavedToken(page, 1);
+
+    let edited = false;
+    await page.route(/wc-ajax=checkout/, async (route) => {
+      const body = new URLSearchParams(route.request().postData() ?? '');
+      const field = [...body.keys()].find((key) => key.endsWith('-payment-token'));
+      if (field) {
+        body.set(field, '999999999');
+        edited = true;
+      }
+      await route.continue({ postData: body.toString() });
+    });
+
+    await clickPlaceOrder(page);
+    await expect(page.locator('.woocommerce-error').first()).toContainText(/saved card is not available/i, { timeout: 60000 });
+    expect(edited, 'the checkout request carried the edited card').toBe(true);
+
+    const logs: LogEntry[] = (await getLogs(payDate, '', logOffset)).logs[0]?.content ?? [];
+    expect(logs.filter((l) => l.request?.body?.apiOperation === 'PAY'), 'nothing is charged').toHaveLength(0);
+  });
 });
