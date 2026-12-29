@@ -1207,29 +1207,15 @@ export async function assertCaptureOperationLog(expected: {
  * A stored-credential flow is two transactions: the checkout, with the payer
  * present, which stores the card and opens an agreement; and later charges, with
  * no payer, that reference it. This checks the first half. `apiOperation` is the
- * operation that carried the agreement — VERIFY for a pre-order charged on
- * release, PAY for a subscription's first payment.
+ * operation that carried the agreement: PAY, or VERIFY when nothing is charged yet.
  */
 export async function assertAgreementLog(expected: {
   payDate: string;
   logOffset: number;
   transactionId: string;
   apiOperation: 'PAY' | 'VERIFY';
-  /**
-   * null asserts the request carries no agreement at all: a payment the payer
-   * makes on a renewal order ("Renew now", or paying a failed renewal) must not
-   * reuse the subscription's agreement, because the gateway then treats it as
-   * the next payment in that series and demands transaction.source MERCHANT.
-   */
-  agreementId: string | null;
-  agreementType?: 'RECURRING' | 'UNSCHEDULED';
-  /**
-   * TO_BE_STORED (the default) whenever the payment opens an agreement, even
-   * with a card saved earlier: the gateway reads storedOnFile per agreement.
-   * STORED when the payer picks a saved card for a payment with no agreement
-   * (an early renewal).
-   */
-  storedOnFile?: 'TO_BE_STORED' | 'STORED';
+  agreementId: string;
+  agreementType: 'RECURRING' | 'UNSCHEDULED';
 }): Promise<void> {
   const allLogs = await getLogs(expected.payDate, '', expected.logOffset);
   const log = (allLogs.logs[0]?.content ?? []).find(
@@ -1238,19 +1224,15 @@ export async function assertAgreementLog(expected: {
       && l.response?.body?.result === 'SUCCESS',
   );
   expect(log, `${expected.apiOperation} log not found`).toBeTruthy();
-  if (expected.agreementId === null) {
-    expect(log!.request.body.agreement, 'a payer-made renewal must not carry the subscription agreement').toBeUndefined();
-    expect(log!.request.body.transaction?.source).toBe('INTERNET');
-  } else {
-    expect(log!.request.body.agreement?.id).toBe(expected.agreementId);
-    expect(log!.request.body.agreement?.type).toBe(expected.agreementType);
-  }
-  expect(log!.request.body.sourceOfFunds?.provided?.card?.storedOnFile).toBe(expected.storedOnFile ?? 'TO_BE_STORED');
+  expect(log!.request.body.agreement?.id).toBe(expected.agreementId);
+  expect(log!.request.body.agreement?.type).toBe(expected.agreementType);
+  // Even with a card saved earlier: the gateway reads storedOnFile per agreement.
+  expect(log!.request.body.sourceOfFunds?.provided?.card?.storedOnFile).toBe('TO_BE_STORED');
 }
 
 /**
  * Assert a merchant-initiated charge: the stored card, charged with no payer
- * present, under the agreement the checkout opened.
+ * present, under an agreement a payment with the payer present opened.
  *
  * `agreement.type` is checked on purpose. The gateway rejects a merchant-initiated
  * PAY that carries `agreement.id` without it — "Field agreement.type must be
@@ -1268,7 +1250,7 @@ export async function assertMerchantInitiatedPaymentLog(expected: {
   currency?: string;
   agreementId: string;
   agreementType: 'RECURRING' | 'UNSCHEDULED';
-  /** The checkout's gateway order, which the charge must point back to. */
+  /** The gateway order that opened the agreement, which the charge must point back to. */
   referenceOrderId: string;
   /**
    * The SCA exemption the gateway should grant. RECURRING_PAYMENT for a

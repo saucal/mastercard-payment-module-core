@@ -221,7 +221,6 @@ test.describe.serial('Subscription Upgrade', () => {
       apiOperation: 'PAY',
       agreementId,
       agreementType: 'RECURRING',
-      storedOnFile: 'TO_BE_STORED',
     });
     await assertAgreementEstablished(switched, agreementId, await planTerms(config.products.subscriptionPremium, opened.subscriptionId!));
 
@@ -275,7 +274,6 @@ test.describe.serial('Subscription Upgrade', () => {
       apiOperation: 'VERIFY',
       agreementId,
       agreementType: 'RECURRING',
-      storedOnFile: 'TO_BE_STORED',
     });
     await assertAgreementEstablished(downgraded, agreementId, await planTerms(config.products.subscriptionBasic, opened.subscriptionId!));
 
@@ -469,7 +467,6 @@ test.describe.serial('Subscription Switch to a Free Plan', () => {
       apiOperation: 'VERIFY',
       agreementId,
       agreementType: 'RECURRING',
-      storedOnFile: 'TO_BE_STORED',
     });
     const terms = await planTerms(free, opened.subscriptionId!);
     expect(terms.amount, 'the free plan renews at nothing').toBe(0);

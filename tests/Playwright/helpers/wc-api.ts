@@ -152,7 +152,7 @@ export interface LogEntry {
       session?: { id: string };
       sourceOfFunds?: {
         token?: string;
-        /** TO_BE_STORED when a card is first saved, STORED on every later charge. */
+        /** Which value is sent when: see storedOnFile in WC_Abstract_Payment_Gateway_CC. */
         provided?: { card?: { storedOnFile?: 'TO_BE_STORED' | 'STORED' | 'NOT_STORED' } };
       };
       /** `source` is MERCHANT only on a merchant-initiated transaction. */
@@ -169,9 +169,8 @@ export interface LogEntry {
       /**
        * Which fields appear depends on the operation. The one that establishes a
        * RECURRING agreement (AUTHENTICATE_PAYER) must carry expiryDate and
-       * minimumDaysBetweenPayments or the gateway rejects it; later payments
-       * carry only what identifies the agreement. See
-       * docs/credential-on-file-flows.md.
+       * minimumDaysBetweenPayments or the gateway rejects it. Merchant-initiated
+       * payments carry neither.
        */
       agreement?: {
         type: string;

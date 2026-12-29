@@ -703,6 +703,10 @@ const hostedSessions = {
 					data[ key ] = 'true';
 				}
 
+				// The server remembers it for the 3DS return, which posts no fields.
+				data[ `wc-${ hostedSessions.pluginPrefix }-payment-token` ] =
+					hostedSessions.isSavedToken() || 'new';
+
 				hostedSessions
 					.execute3DsAuthentication( data )
 					.then( ( threedsResponseData ) => {

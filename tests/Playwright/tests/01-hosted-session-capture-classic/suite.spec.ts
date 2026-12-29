@@ -1,5 +1,5 @@
-import { test } from '../../fixtures/test';
-import { switchCheckoutMode, configureGateway } from '../../helpers/wc-api';
+import { test, expect } from '../../fixtures/test';
+import { switchCheckoutMode, configureGateway, getLogs, type LogEntry } from '../../helpers/wc-api';
 import { checkoutHostedSession, assertOrderComplete } from '../../helpers/flows';
 import { assertCaptureLogTrail, expectedOrderStatus } from '../../helpers/assertions';
 import config from '../../plugin-config';
@@ -139,6 +139,14 @@ test.describe.serial('Hosted Session - Capture - Classic', () => {
       ...ctx,
       expectSessionPost: false, expectToken: false, expectCardDetailsFetch: false,
     });
+
+    // No agreement here, so a saved card is STORED. With one it is TO_BE_STORED (suite 18).
+    const logs: LogEntry[] = (await getLogs(ctx.payDate, '', ctx.logOffset)).logs[0]?.content ?? [];
+    const pay = logs.find((l) => l.request?.body?.apiOperation === 'PAY'
+      && l.request.url?.includes(ctx.transactionId) && l.response?.body?.result === 'SUCCESS');
+    expect(pay, 'PAY log not found').toBeTruthy();
+    expect(pay!.request.body.agreement).toBeUndefined();
+    expect(pay!.request.body.sourceOfFunds?.provided?.card?.storedOnFile).toBe('STORED');
 
     await assertOrderComplete(ctx, config, { page, adminPage, emailPage }, {
       status: 'Processing',

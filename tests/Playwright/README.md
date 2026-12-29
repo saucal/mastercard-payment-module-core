@@ -187,7 +187,8 @@ Three installs bring that down proportionally.
 - **17** (plan switching) — ported. Upgrade, $0 downgrade, switches between
   billing periods, one plan of two, and a switch to a free plan
   (MC-064, MC-067, MC-074..076). Each block skips when its plan is missing.
-- **18** (early renewal and payment-method change) — ported. MC-065, MC-068..073.
+- **18** (early renewal and payment-method change) — ported. MC-065, MC-068..073,
+  MC-089.
 - **19** (DCC, hosted session, classic) — green. DCC-001..006 on
   visaFrictionless/GBP, plus DCC-013..019 from the shared card factory.
 - **20** (pre-orders) — green. PO-005 is a deliberate `test.fail()`: it documents
@@ -202,7 +203,8 @@ Three installs bring that down proportionally.
   plus DCC-020..026 from the shared card factory.
 - **23** (subscription lifecycle) — one subscription run through refunds of its
   parent and renewal orders, a declined payment-method change, a declined
-  renewal, the customer paying it, and the customer cancelling (MC-080..087).
+  renewal, the customer paying it with a new card, the automatic renewal after
+  that, and the customer cancelling (MC-080..088).
   Serial: every case depends on MC-080's subscription.
 
 Four cases in that factory are deliberately inverted or skipped in blocks,
@@ -245,7 +247,8 @@ with the id block passed in (13 for classic, 20 for blocks).
   extra variations MC-074..076 need ("Yearly", "Free") and that MC-075 needs
   `PRODUCT_SUBSCRIPTION` billed monthly.
 - **Suite 18**: "Accept Early Renewal Payments" on; without it there is no "Renew
-  now" link and MC-065 and MC-073 skip.
+  now" link: MC-065 fails, which stops MC-068..071, and MC-073 and
+  MC-089 skip.
 - **Suite 23** needs nothing beyond the subscription product. To make a renewal
   fail it swaps the subscription's stored token for one the gateway refuses,
   because no test card is stored successfully and declines only later.

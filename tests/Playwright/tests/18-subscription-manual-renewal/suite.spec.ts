@@ -1,5 +1,5 @@
 import { test, expect } from '../../fixtures/test';
-import { switchCheckoutMode, configureGateway, getLogs, getLogEntryCount, type LogEntry } from '../../helpers/wc-api';
+import { switchCheckoutMode, configureGateway, getLogs, getLogEntryCount, verifyOrderViaAPI, type LogEntry } from '../../helpers/wc-api';
 import { frontendLogin } from '../../helpers/wp-login';
 import { checkoutHostedSession, assertOrderComplete } from '../../helpers/flows';
 import {
@@ -14,6 +14,7 @@ import {
   checkoutSubscription,
   assertSubscriptionRenews,
   subscriptionAgreementId,
+  renewalAgreementId,
   type SubscriptionCheckout,
 } from '../../helpers/subscriptions';
 import { selectGatewayOnAddPaymentMethod } from '../../helpers/my-account';
@@ -21,6 +22,7 @@ import { fillHostedSessionCC } from '../../helpers/hosted-session';
 import { waitForUnblock } from '../../helpers/block-ui';
 import { navigateToOrder, capturePayment } from '../../helpers/admin-orders';
 import { handle3DSChallenge } from '../../helpers/three-ds';
+import { selectPaymentMethod, selectSavedToken, clickPlaceOrder } from '../../helpers/checkout';
 import config from '../../plugin-config';
 import { cards } from '../../fixtures/cards';
 import { billing } from '../../fixtures/billing';
@@ -29,15 +31,14 @@ import { billing } from '../../fixtures/billing';
  * Covers a customer renewing early from My Account, and the automatic renewal
  * after it.
  *
- * The early renewal is the one subscription payment that is cardholder-
- * initiated: the customer clicks "Renew now" and goes through checkout, with a
- * session and 3DS, paying with the card they saved on the first payment. The
- * automatic renewal that follows is merchant-initiated as usual. The suite
- * exists to hold both sides of that line, and to prove the early renewal did not
- * disturb the agreement the automatic one depends on.
+ * The early renewal is cardholder-initiated: the customer clicks "Renew now" and
+ * goes through checkout, with a session and 3DS, paying with the card they saved
+ * on the first payment. It opens a new agreement, and the automatic renewal is
+ * merchant-initiated under it. The suite exists to hold both sides of that line.
  *
  * Needs WooCommerce Subscriptions "Accept Early Renewal Payments" on; without it
- * there is no "Renew now" link and MC-065 and MC-073 skip.
+ * there is no "Renew now" link: MC-065 fails, which stops MC-068..071, and
+ * MC-073 and MC-089 skip.
  */
 
 const SETTINGS = {
@@ -63,8 +64,8 @@ const SECOND_CARD = cards.mastercardEurFrictionless;
 
 test.describe.serial('Subscription Manual Renewal', () => {
   let baseline: SubscriptionCheckout | undefined;
-  /** Set only if the early renewal ran; gates the automatic renewal after it. */
-  let renewedEarly = false;
+  /** The agreement the early renewal established; set only if it ran. */
+  let earlyAgreement: { id: string; referenceOrderId: string } | undefined;
 
   test.beforeAll(async () => {
     await assertSubscriptionProduct(config.products.subscription);
@@ -103,25 +104,26 @@ test.describe.serial('Subscription Manual Renewal', () => {
       // A saved challenge card may or may not re-challenge, per issuer.
       threeDS: 'maybe',
     });
-    renewedEarly = true;
+    earlyAgreement = {
+      id: renewalAgreementId(config.paymentMethodSlug, opened.subscriptionId!, ctx.orderNumber),
+      referenceOrderId: ctx.transactionId,
+    };
 
     // Saved-token path: no new session POST, no card-details fetch, no new token.
     await assertCaptureLogTrail({
       ...ctx,
       expectSessionPost: false, expectToken: false, expectCardDetailsFetch: false,
     });
-    // The card was stored on MC-060 and picked here, so STORED — even though a
-    // subscription cart forces saving, which used to make this TO_BE_STORED.
-    // No agreement: the payer is paying, so it is not the next payment in the
-    // subscription's merchant-initiated series (the gateway rejects that as
-    // INTERNET), and the automatic renewal below proves the series is intact.
+    // Its own agreement: the payer is paying, so it is not the next payment in
+    // the subscription's merchant-initiated series (the gateway rejects that as
+    // INTERNET). TO_BE_STORED, as it opens one, though the card is saved already.
     await assertAgreementLog({
       payDate: ctx.payDate,
       logOffset: ctx.logOffset,
       transactionId: ctx.transactionId,
       apiOperation: 'PAY',
-      agreementId: null,
-      storedOnFile: 'STORED',
+      agreementId: earlyAgreement.id,
+      agreementType: 'RECURRING',
     });
 
     // Renewal orders get Subscriptions' own emails; verifyOrderEmails knows them.
@@ -136,10 +138,8 @@ test.describe.serial('Subscription Manual Renewal', () => {
   // === MC-065: The automatic renewal after it is still merchant-initiated ===
 
   test('MC-065 - Renewal after manual renew', async ({ adminPage }) => {
-    test.skip(!renewedEarly, 'The early renewal did not run, so there is nothing to follow.');
-    // The subscription's parent is still MC-060's order, so that is the
-    // checkout the renewal must reference, not the early renewal.
-    await assertSubscriptionRenews(adminPage, config, baseline!.ctx);
+    test.skip(!earlyAgreement, 'The early renewal did not run, so there is nothing to follow.');
+    await assertSubscriptionRenews(adminPage, config, baseline!.ctx, earlyAgreement);
   });
 
   // === MC-068: A returning customer subscribes again with the saved card ===
@@ -173,7 +173,6 @@ test.describe.serial('Subscription Manual Renewal', () => {
       apiOperation: 'PAY',
       agreementId: subscriptionAgreementId(config.paymentMethodSlug, ctx.subscriptionId!),
       agreementType: 'RECURRING',
-      storedOnFile: 'TO_BE_STORED',
     });
   });
 
@@ -261,14 +260,14 @@ test.describe.serial('Subscription Manual Renewal', () => {
       && l.response?.body?.result === 'SUCCESS');
     expect(verify, 'the change is verified at the gateway').toBeTruthy();
     expect(verify!.request.body.agreement?.id, 'under the subscription agreement')
-      .toBe(subscriptionAgreementId(config.paymentMethodSlug, opened.subscriptionId!));
+      .toBe(earlyAgreement?.id ?? subscriptionAgreementId(config.paymentMethodSlug, opened.subscriptionId!));
     const newToken = verify!.response.body.sourceOfFunds?.token;
     expect(newToken, 'the new card is a stored token').toBeTruthy();
 
     // The next renewal charges the new card, merchant-initiated, and is approved.
     const renewalDate = new Date().toISOString().slice(0, 19);
     const renewalOffset = await getLogEntryCount(renewalDate);
-    await assertSubscriptionRenews(adminPage, config, opened);
+    await assertSubscriptionRenews(adminPage, config, opened, earlyAgreement);
     const renewalLogs: LogEntry[] = (await getLogs(renewalDate, '', renewalOffset)).logs[0]?.content ?? [];
     const pay = renewalLogs.find((l) => l.request?.body?.apiOperation === 'PAY'
       && l.request?.body?.transaction?.source === 'MERCHANT');
@@ -370,8 +369,66 @@ test.describe.serial('Subscription Early Renewal under Authorize Only', () => {
       await capturePayment(adminPage, config, String(ctx.order.total));
       await assertOrderStatus(adminPage, 'Processing');
       await verifySubscription(page, opened.subscriptionId!, { expectedStatus: 'Active', displayName: config.displayName });
+
+      // An authorization establishes the agreement as a payment does.
+      await assertSubscriptionRenews(adminPage, config, opened, {
+        id: renewalAgreementId(config.paymentMethodSlug, opened.subscriptionId!, ctx.orderNumber),
+        referenceOrderId: ctx.transactionId,
+      });
     } finally {
       await configureGateway(config, { ...SETTINGS });
     }
+  });
+});
+
+// === MC-089: "Renew now" with a new card, after a form error on a saved one ===
+
+test.describe.serial('Subscription Early Renewal after switching cards', () => {
+  test('MC-089 - Saved card, form error, then a new card', async ({ page, adminPage, emailPage }) => {
+    /**
+     * The payment session outlives a form error, so it still holds the saved
+     * card when the customer types a new one. The gateway charges the new card,
+     * but the plugin took the leftover for the choice and linked the saved card
+     * to the new agreement: the next automatic renewal was refused.
+     */
+    await switchCheckoutMode('classic');
+    await configureGateway(config, { ...SETTINGS });
+    const { ctx: opened, email, password } = await checkoutSubscription(
+      { page, adminPage, emailPage }, config, { card: cards.mastercard, threeDS: 'never' },
+    );
+
+    await frontendLogin(page, email, password);
+    await page.goto(`/my-account/view-subscription/${opened.subscriptionId}/`);
+    const renewNow = page.locator('a.subscription_renewal_early').first();
+    const canRenewEarly = await renewNow.isVisible({ timeout: 5000 }).catch(() => false);
+    test.skip(!canRenewEarly, 'No "Renew now" link: Subscriptions "Accept Early Renewal Payments" is off.');
+    await page.goto((await renewNow.getAttribute('href'))!);
+    await page.waitForLoadState('load');
+
+    await selectPaymentMethod(page, config, false);
+    await selectSavedToken(page, 1);
+    await page.locator('#billing_first_name').fill('');
+    await clickPlaceOrder(page, { force: true });
+    await expect(page.locator('.woocommerce-error').first()).toContainText(/First name/i, { timeout: 60000 });
+
+    await page.locator('#billing_first_name').fill(billing.firstName);
+    await selectPaymentMethod(page, config, true);
+    await fillHostedSessionCC(page, cards.mastercard2, config);
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000 });
+    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+    const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+
+    const payDate = new Date().toISOString().slice(0, 19);
+    const logOffset = await getLogEntryCount(payDate);
+    await assertSubscriptionRenews(adminPage, config, opened, {
+      id: renewalAgreementId(config.paymentMethodSlug, opened.subscriptionId!, orderNumber),
+      referenceOrderId: transactionId!,
+    });
+    const logs: LogEntry[] = (await getLogs(payDate, '', logOffset)).logs[0]?.content ?? [];
+    const pay = logs.find((l) => l.request?.body?.apiOperation === 'PAY'
+      && l.request.body.transaction?.source === 'MERCHANT');
+    expect(pay?.response?.body?.sourceOfFunds?.provided?.card?.number, 'the renewal charges the new card')
+      .toContain(cards.mastercard2.number.slice(-4));
   });
 });

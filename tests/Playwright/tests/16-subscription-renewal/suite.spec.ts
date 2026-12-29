@@ -44,7 +44,7 @@ import { logOrderContext } from '../../helpers/debug';
  *
  * A subscription is a stored-credential flow. The first payment is
  * cardholder-initiated: the payer is present, authenticates, and the card is
- * stored while a RECURRING agreement is opened. Every renewal is
+ * stored while a RECURRING agreement is opened. Every automatic renewal is
  * merchant-initiated: the stored card is charged under that agreement with no
  * payer, no session and no 3DS.
  *

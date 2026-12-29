@@ -1,11 +1,12 @@
 /**
- * WooCommerce Subscriptions primitives for suites 16-18.
+ * WooCommerce Subscriptions primitives for suites 16-18 and 23.
  *
  * A subscription is a stored-credential flow: the first payment is
- * cardholder-initiated and opens a RECURRING agreement, and every renewal is a
- * merchant-initiated charge against it with no payer present. The generic
- * agreement and merchant-initiated assertions live in assertions.ts; this holds
- * what only subscriptions need.
+ * cardholder-initiated and opens a RECURRING agreement, and every automatic
+ * renewal is a merchant-initiated charge against the current one with no payer
+ * present. A plan switch, or a renewal the customer pays, opens a new one. The
+ * generic agreement and merchant-initiated assertions live in assertions.ts;
+ * this holds what only subscriptions need.
  */
 
 import { Page, expect } from '@playwright/test';
@@ -33,9 +34,14 @@ export async function expectedPaymentFrequency(subscriptionId: string): Promise<
   return map[sub.billing_period] ?? 'OTHER';
 }
 
-/** The agreement id the gateway plugin derives from a subscription. */
+/** The agreement a subscription's first checkout establishes. */
 export function subscriptionAgreementId(slug: string, subscriptionId: string): string {
   return `${slug}_subscription-order-${subscriptionId}`;
+}
+
+/** The agreement a renewal the customer pays establishes, which later renewals run under. */
+export function renewalAgreementId(slug: string, subscriptionId: string, renewalOrderNumber: string): string {
+  return `${subscriptionAgreementId(slug, subscriptionId)}-renewal-${renewalOrderNumber}`;
 }
 
 /**
@@ -139,7 +145,7 @@ export async function assertSubscriptionAgreement(expected: {
  * authenticate, so without that exemption it would be sent for 3DS and decline.
  *
  * `ctx` is the checkout that opened the subscription: its gateway order is what
- * the renewal must reference.
+ * the renewal must reference, unless `agreement` names a later one.
  */
 export async function assertSubscriptionRenews(
   adminPage: Page,
@@ -147,8 +153,8 @@ export async function assertSubscriptionRenews(
   ctx: CheckoutContext,
   /**
    * The agreement renewals run under, when it is not the first checkout's: a
-   * plan switch establishes a new agreement, and renewals then reference the
-   * switch's gateway order.
+   * plan switch, or a renewal the customer pays, establishes a new agreement,
+   * and renewals then reference that order's gateway order.
    */
   agreement?: { id: string; referenceOrderId: string },
 ): Promise<string> {

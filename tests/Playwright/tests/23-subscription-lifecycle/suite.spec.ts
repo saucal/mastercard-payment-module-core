@@ -12,7 +12,7 @@ import {
   type LogEntry,
 } from '../../helpers/wc-api';
 import { frontendLogin } from '../../helpers/wp-login';
-import { checkoutHostedSession } from '../../helpers/flows';
+import { checkoutHostedSession, type CheckoutContext } from '../../helpers/flows';
 import { navigateToOrder, refundPayment } from '../../helpers/admin-orders';
 import { assertOrderStatus, assertOrderNoteContains, verifyRefundLog } from '../../helpers/assertions';
 import { selectPaymentMethod } from '../../helpers/checkout';
@@ -23,6 +23,7 @@ import {
   checkoutSubscription,
   assertSubscriptionRenews,
   renewSubscription,
+  renewalAgreementId,
   type SubscriptionCheckout,
 } from '../../helpers/subscriptions';
 import config from '../../plugin-config';
@@ -30,9 +31,9 @@ import { cards } from '../../fixtures/cards';
 
 /**
  * Covers what happens to a subscription after it is bought: refunds against its
- * orders, a renewal the gateway declines, the customer paying that renewal, and
- * the customer cancelling. From the beta3 manual pass (TS-044..047, TS-G042,
- * TS-G044, TS-G043).
+ * orders, a renewal the gateway declines, the customer paying that renewal, the
+ * automatic renewal after that, and the customer cancelling. From the beta3
+ * manual pass (TS-044..047, TS-G042, TS-G044, TS-G043) and ClickUp 1dfmcez8jke.
  *
  * One subscription runs through every case, in order, so the suite is serial.
  *
@@ -87,6 +88,8 @@ async function expectSubscriptionStatus(subscriptionId: string, status: string, 
 test.describe.serial('Subscription Lifecycle', () => {
   let baseline: SubscriptionCheckout | undefined;
   let failedRenewal: string | undefined;
+  /** The customer's payment of it, which the next renewal follows. */
+  let recovery: CheckoutContext | undefined;
 
   test.beforeAll(async () => {
     await assertSubscriptionProduct(config.products.subscription);
@@ -185,10 +188,27 @@ test.describe.serial('Subscription Lifecycle', () => {
 
     const failed = await getOrder(failedRenewal!);
     expect(failed.payment_url, 'a failed renewal can be paid by the customer').toBeTruthy();
+
+    // A declined first try must not spoil the second: both establish the same agreement.
+    const declineDate = new Date().toISOString().slice(0, 19);
+    const declineOffset = await getLogEntryCount(declineDate);
+    await frontendLogin(page, email, password);
+    await page.goto(failed.payment_url);
+    await selectPaymentMethod(page, config, true);
+    await fillHostedSessionCC(page, cards.declined, config);
+    await page.locator('#place_order').click();
+    await handle3DSChallenge(page, { urlPattern: /order-pay/ }).catch(() => {});
+    await expect(page.locator('.woocommerce-error, .wc-block-components-notice-banner.is-error').first(),
+      'the decline is shown to the customer').toBeVisible({ timeout: 60000 });
+    const agreementId = renewalAgreementId(config.paymentMethodSlug, ctx.subscriptionId!, failedRenewal!);
+    const declineLogs: LogEntry[] = (await getLogs(declineDate, '', declineOffset)).logs[0]?.content ?? [];
+    expect(declineLogs.some((l) => l.request?.body?.apiOperation === 'PAY'
+      && l.request.body.agreement?.id === agreementId
+      && l.response?.body?.result === 'FAILURE'), 'the first try reached the gateway and was declined').toBe(true);
+
     const paid = await checkoutHostedSession(page, config, {
       payForOrder: { url: failed.payment_url },
       card: RECOVERY_CARD,
-      loginAs: { email, password },
       useNewToken: true,
       threeDS: 'maybe',
     });
@@ -198,12 +218,40 @@ test.describe.serial('Subscription Lifecycle', () => {
     const pay = logs.find((l) => l.request?.body?.apiOperation === 'PAY' && l.response?.body?.result === 'SUCCESS');
     expect(pay, 'the renewal is charged now').toBeTruthy();
     expect(pay!.request.body.transaction?.source, 'paid by the customer').toBe('INTERNET');
+    expect(pay!.request.body.agreement?.id, 'under the same agreement as the declined try').toBe(agreementId);
 
     await navigateToOrder(adminPage, failedRenewal!);
     await assertOrderStatus(adminPage, 'Processing');
     const subscription = await expectSubscriptionStatus(ctx.subscriptionId!, 'active', 'paying the renewal reactivates it');
     expect(getOrderMeta(subscription, config.paymentTokenMetaKey), 'the subscription renews with the card that paid')
       .not.toBe(BAD_TOKEN);
+    recovery = paid;
+  });
+
+  // === The renewal after it charges the new card ===
+
+  test('MC-088 - The next automatic renewal charges the card that paid the failed one', async ({ adminPage }) => {
+    /**
+     * The gateway only charges, merchant-initiated, the card of the agreement's
+     * last cardholder-initiated payment. Paying the failed renewal used to move
+     * the subscription to the new card but leave it on the old card's agreement,
+     * so this renewal was rejected and the subscription went back on hold
+     * (ClickUp 1dfmcez8jke).
+     */
+    test.skip(!recovery, 'MC-085 did not pay the failed renewal.');
+    const { ctx } = baseline!;
+
+    const payDate = new Date().toISOString().slice(0, 19);
+    const logOffset = await getLogEntryCount(payDate);
+    await assertSubscriptionRenews(adminPage, config, ctx, {
+      id: renewalAgreementId(config.paymentMethodSlug, ctx.subscriptionId!, failedRenewal!),
+      referenceOrderId: recovery!.transactionId,
+    });
+    const logs: LogEntry[] = (await getLogs(payDate, '', logOffset)).logs[0]?.content ?? [];
+    const pay = logs.find((l) => l.request?.body?.apiOperation === 'PAY'
+      && l.request?.body?.transaction?.source === 'MERCHANT');
+    expect(pay?.response?.body?.sourceOfFunds?.provided?.card?.number, 'the renewal charges the new card')
+      .toContain(RECOVERY_CARD.number.slice(-4));
   });
 
   // === TS-044: the rest of the parent order refunded ===
