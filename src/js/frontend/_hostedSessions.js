@@ -82,17 +82,6 @@ const hostedSessions = {
 			return;
 		}
 
-		// The card fields are new or gone, and a card the old ones were storing will never get its answer.
-		if (
-			! jQuery( hostedSessions.fields().card.number ).data(
-				'configured-scope'
-			)
-		) {
-			hostedSessions.handlePaymentResponse( {
-				status: 'fields_removed',
-			} );
-		}
-
 		hostedSessions.sessionIdAttempt = jQuery(
 			`#${ core_gateway_params.pluginPrefix }_session_attempt`
 		).val();
@@ -179,6 +168,17 @@ const hostedSessions = {
 				`input[name="payment_method"], input[name="radio-control-wc-payment-method-options"], input[name="wc-${ hostedSessions.pluginPrefix }-payment-token"]`,
 				hostedSessions.initHostedSession
 			);
+		}
+
+		// The card fields are new or gone, and a card the old ones were storing will never get its answer.
+		if (
+			! jQuery( hostedSessions.fields().card.number ).data(
+				'configured-scope'
+			)
+		) {
+			hostedSessions.handlePaymentResponse( {
+				status: 'fields_removed',
+			} );
 		}
 
 		if ( ! hostedSessions.isPaymentMethodSelected() ) {

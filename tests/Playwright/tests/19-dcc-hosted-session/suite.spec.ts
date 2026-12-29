@@ -356,31 +356,41 @@ test.describe.serial('DCC - Hosted Session', () => {
     await assertDccOrderMeta(orderNumber, config, { payerCurrency: PAYER_CURRENCY });
   });
 
-  // === DCC-032: The card fields go away before the typed card is stored ===
+  // === DCC-032, DCC-034: The card fields are replaced before the typed card is stored ===
 
-  test('DCC-032 - Pay with a saved card after the typed one lost its fields', async ({ page }) => {
-    await frontendLogin(page, returning.email, returning.password);
-    const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
-    const payDate = await addToCartAndCheckout(page, config.products.physical);
-    await selectPaymentMethod(page, config, true);
-    await typeNumberAndHoldStore(page, cards.visaFrictionless, config);
-    await page.locator('li.woocommerce-SavedPaymentMethods-token > label').first().click();
+  for (const { id, title, pickSavedFirst } of [
+    { id: 'DCC-032', title: 'Pay with a saved card after the typed one lost its fields', pickSavedFirst: true },
+    { id: 'DCC-034', title: 'New card fields replaced while storing the card do not freeze', pickSavedFirst: false },
+  ]) {
+    test(`${id} - ${title}`, async ({ page }) => {
+      await frontendLogin(page, returning.email, returning.password);
+      const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
+      const payDate = await addToCartAndCheckout(page, config.products.physical);
+      const savedCard = page.locator('li.woocommerce-SavedPaymentMethods-token > label').first();
+      await selectPaymentMethod(page, config, true);
+      await typeNumberAndHoldStore(page, cards.visaFrictionless, config);
+      const sessionId = await page.locator(`#${config.paymentMethodSlug}_session_id`).inputValue();
+      if (pickSavedFirst) await savedCard.click();
 
-    // A new postcode renders the payment box again.
-    const rendered = page.waitForResponse(/wc-ajax=update_order_review/);
-    await page.locator('#billing_postcode').clear();
-    await page.locator('#billing_postcode').pressSequentially('33127');
-    await page.keyboard.press('Tab');
-    await rendered;
+      // A new postcode renders the payment box again.
+      const rendered = page.waitForResponse(/wc-ajax=update_order_review/);
+      await page.locator('#billing_postcode').clear();
+      await page.locator('#billing_postcode').pressSequentially('33127');
+      await page.keyboard.press('Tab');
+      // Fields of another session are set up in another order, which hides the freeze.
+      expect(await (await rendered).text(), 'fields for the same session').toContain(sessionId);
 
-    expect(await answerDccOffer(page, config, 'accept', 30_000), "the saved card's offer").toBe(true);
-    await clickPlaceOrder(page);
-    await page.waitForURL(/order-received/, { timeout: 60000 });
+      // A frozen payment box takes no clicks.
+      if (!pickSavedFirst) await savedCard.click({ timeout: 30_000 });
+      expect(await answerDccOffer(page, config, 'accept', 30_000), "the saved card's offer").toBe(true);
+      await clickPlaceOrder(page);
+      await page.waitForURL(/order-received/, { timeout: 60000 });
 
-    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
-    const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
-    await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
-  });
+      const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+      const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+      await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
+    });
+  }
 
   // === DCC-005: Setting off ⇒ no quote at all ===
 
