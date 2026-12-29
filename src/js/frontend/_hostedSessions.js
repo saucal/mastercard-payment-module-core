@@ -200,7 +200,7 @@ const hostedSessions = {
 					hostedSessions.paymentScope() )
 		) {
 			if ( wasSavedToken ) {
-				hostedSessions.dcc.requoteTypedCard();
+				hostedSessions.dcc.maybeTriggerCurrencyConversion();
 			}
 			return;
 		}
@@ -1458,12 +1458,13 @@ const hostedSessions = {
 
 			hostedSessions.blockFieldset();
 
+			const quotedTokenId = hostedSessions.selectedTokenId;
 			let quotePromise;
 
-			if ( !! hostedSessions.selectedTokenId ) {
+			if ( !! quotedTokenId ) {
 				quotePromise =
 					hostedSessions.dcc.requestCurrencyConversionQuoteSavedToken(
-						hostedSessions.selectedTokenId
+						quotedTokenId
 					);
 			} else {
 				quotePromise =
@@ -1487,34 +1488,15 @@ const hostedSessions = {
 				.finally( function () {
 					hostedSessions.unblockFieldset();
 					hostedSessions.dcc.requesting = false;
+				} )
+				.then( () => {
+					// The payer picked another card meanwhile: get that card's quote.
+					if ( hostedSessions.selectedTokenId !== quotedTokenId ) {
+						return hostedSessions.dcc.maybeTriggerCurrencyConversion();
+					}
 				} );
 
 			return hostedSessions.dcc.requestPromise;
-		},
-
-		// The payer went from a saved card back to the one they had typed: replace the saved card's quote.
-		requoteTypedCard() {
-			if ( ! core_gateway_params.dccEnabled ) {
-				return;
-			}
-
-			// The saved card's quote may still be on its way, and would land on the typed card.
-			Promise.resolve( hostedSessions.dcc.requestPromise )
-				.then( () => {
-					if ( hostedSessions.isSavedToken() ) {
-						return;
-					}
-					hostedSessions.dcc.setQuoteArea( '' );
-					hostedSessions.dcc.setQuoteId( '' );
-					// The last session response may be the saved card's: read the typed card again.
-					hostedSessions.dirtyFields.number = true;
-					return hostedSessions.validateForm();
-				} )
-				.then( ( fieldResults ) => {
-					if ( fieldResults?.card?.number?.isValid ) {
-						hostedSessions.validateCardFields( fieldResults );
-					}
-				} );
 		},
 
 		// The offer can be missing at Place order, e.g. when WooCommerce re-rendered the
@@ -1778,7 +1760,8 @@ const hostedSessions = {
 								offerText: res.data.offerText || '',
 							} )
 						);
-					} );
+					} )
+					.fail( reject );
 			} );
 		},
 	},

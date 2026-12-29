@@ -315,6 +315,47 @@ test.describe.serial('DCC - Hosted Session', () => {
     await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
   });
 
+  // === DCC-031: The offer follows the card selected when it arrives ===
+
+  test('DCC-031 - Back to the saved card while the typed one is quoted', async ({ page }) => {
+    await frontendLogin(page, returning.email, returning.password);
+    const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
+    const payDate = await addToCartAndCheckout(page, config.products.physical);
+    const quoteArea = page.locator(`#${config.paymentMethodSlug}_currency_conversion`);
+    const savedCard = page.locator('li.woocommerce-SavedPaymentMethods-token > label').first();
+
+    await selectPaymentMethod(page, config, true);
+    await fillHostedSessionCC(page, cards.visaFrictionless, config);
+    await expect(quoteArea).toContainText('GBP', { timeout: 30_000 });
+    await savedCard.click();
+    await expect(quoteArea).toContainText(PAYER_CURRENCY, { timeout: 30_000 });
+
+    // Hold the typed card's new quote until the saved card is selected again.
+    let release = () => {};
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(/paymentOptionsInquiry/, async (route) => {
+      await released;
+      await route.continue();
+    });
+    const quoting = page.waitForRequest(/paymentOptionsInquiry/);
+    await page.locator(`label[for="wc-${config.paymentMethodSlug}-payment-token-new"]`).click();
+    await quoting;
+    await savedCard.click();
+    const quoted = page.waitForResponse(/paymentOptionsInquiry/);
+    release();
+    await quoted;
+
+    await expect(quoteArea, "the saved card's quote").toContainText(PAYER_CURRENCY, { timeout: 30_000 });
+    expect(await answerDccOffer(page, config, 'accept')).toBe(true);
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000 });
+
+    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+    const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+    await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
+    await assertDccOrderMeta(orderNumber, config, { payerCurrency: PAYER_CURRENCY });
+  });
+
   // === DCC-005: Setting off ⇒ no quote at all ===
 
   // === DCC-027: Saved card with no offer still reports NOT_AVAILABLE ===
