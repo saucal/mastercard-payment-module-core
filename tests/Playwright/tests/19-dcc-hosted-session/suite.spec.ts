@@ -9,7 +9,7 @@ import {
   getCheckoutError,
   extractOrderTotal,
 } from '../../helpers/checkout';
-import { fillHostedSessionCC } from '../../helpers/hosted-session';
+import { fillHostedSessionCC, typeNumberAndHoldStore } from '../../helpers/hosted-session';
 import { requireDccOffer, answerDccOffer, assertNoDccQuote } from '../../helpers/dcc';
 import { waitForUnblock } from '../../helpers/block-ui';
 import {
@@ -354,6 +354,32 @@ test.describe.serial('DCC - Hosted Session', () => {
     const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
     await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
     await assertDccOrderMeta(orderNumber, config, { payerCurrency: PAYER_CURRENCY });
+  });
+
+  // === DCC-032: The card fields go away before the typed card is stored ===
+
+  test('DCC-032 - Pay with a saved card after the typed one lost its fields', async ({ page }) => {
+    await frontendLogin(page, returning.email, returning.password);
+    const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
+    const payDate = await addToCartAndCheckout(page, config.products.physical);
+    await selectPaymentMethod(page, config, true);
+    await typeNumberAndHoldStore(page, cards.visaFrictionless, config);
+    await page.locator('li.woocommerce-SavedPaymentMethods-token > label').first().click();
+
+    // A new postcode renders the payment box again.
+    const rendered = page.waitForResponse(/wc-ajax=update_order_review/);
+    await page.locator('#billing_postcode').clear();
+    await page.locator('#billing_postcode').pressSequentially('33127');
+    await page.keyboard.press('Tab');
+    await rendered;
+
+    expect(await answerDccOffer(page, config, 'accept', 30_000), "the saved card's offer").toBe(true);
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000 });
+
+    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+    const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+    await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
   });
 
   // === DCC-005: Setting off ⇒ no quote at all ===

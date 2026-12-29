@@ -22,7 +22,7 @@ const hostedSessions = {
 			return;
 		}
 		hostedSessions.pluginPrefix = core_gateway_params.pluginPrefix;
-		hostedSessions.$eventProxy = jQuery( '<div>' ); // hacky jQuery event proxy, not attached to DOM, so it won't bubble up to document
+		hostedSessions.$eventProxy ||= jQuery( '<div>' ); // hacky jQuery event proxy, not attached to DOM, so it won't bubble up to document
 
 		if ( ! window.PaymentSession ) {
 			hostedSessions.reInit();
@@ -80,6 +80,17 @@ const hostedSessions = {
 		}
 		if ( ! hostedSessions.sessionId ) {
 			return;
+		}
+
+		// The card fields are new or gone, and a card the old ones were storing will never get its answer.
+		if (
+			! jQuery( hostedSessions.fields().card.number ).data(
+				'configured-scope'
+			)
+		) {
+			hostedSessions.handlePaymentResponse( {
+				status: 'fields_removed',
+			} );
 		}
 
 		hostedSessions.sessionIdAttempt = jQuery(
