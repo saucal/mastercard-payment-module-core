@@ -1,5 +1,5 @@
 import { test, expect } from '../../fixtures/test';
-import { switchCheckoutMode, configureGateway, getLogs, getLogEntryCount, type LogEntry } from '../../helpers/wc-api';
+import { switchCheckoutMode, configureGateway, getLogs, getLogEntryCount, verifyOrderViaAPI, type LogEntry } from '../../helpers/wc-api';
 import { frontendLogin } from '../../helpers/wp-login';
 import { checkoutHostedSession, assertOrderComplete } from '../../helpers/flows';
 import {
@@ -22,6 +22,7 @@ import { fillHostedSessionCC } from '../../helpers/hosted-session';
 import { waitForUnblock } from '../../helpers/block-ui';
 import { navigateToOrder, capturePayment } from '../../helpers/admin-orders';
 import { handle3DSChallenge } from '../../helpers/three-ds';
+import { selectPaymentMethod, selectSavedToken, clickPlaceOrder } from '../../helpers/checkout';
 import config from '../../plugin-config';
 import { cards } from '../../fixtures/cards';
 import { billing } from '../../fixtures/billing';
@@ -37,7 +38,7 @@ import { billing } from '../../fixtures/billing';
  *
  * Needs WooCommerce Subscriptions "Accept Early Renewal Payments" on; without it
  * there is no "Renew now" link: MC-065 fails, which stops MC-068..071, and
- * MC-073 skips.
+ * MC-073 and MC-089 skip.
  */
 
 const SETTINGS = {
@@ -377,5 +378,57 @@ test.describe.serial('Subscription Early Renewal under Authorize Only', () => {
     } finally {
       await configureGateway(config, { ...SETTINGS });
     }
+  });
+});
+
+// === MC-089: "Renew now" with a new card, after a form error on a saved one ===
+
+test.describe.serial('Subscription Early Renewal after switching cards', () => {
+  test('MC-089 - Saved card, form error, then a new card', async ({ page, adminPage, emailPage }) => {
+    /**
+     * The payment session outlives a form error, so it still holds the saved
+     * card when the customer types a new one. The gateway charges the new card,
+     * but the plugin took the leftover for the choice and linked the saved card
+     * to the new agreement: the next automatic renewal was refused.
+     */
+    await switchCheckoutMode('classic');
+    await configureGateway(config, { ...SETTINGS });
+    const { ctx: opened, email, password } = await checkoutSubscription(
+      { page, adminPage, emailPage }, config, { card: cards.mastercard, threeDS: 'never' },
+    );
+
+    await frontendLogin(page, email, password);
+    await page.goto(`/my-account/view-subscription/${opened.subscriptionId}/`);
+    const renewNow = page.locator('a.subscription_renewal_early').first();
+    const canRenewEarly = await renewNow.isVisible({ timeout: 5000 }).catch(() => false);
+    test.skip(!canRenewEarly, 'No "Renew now" link: Subscriptions "Accept Early Renewal Payments" is off.');
+    await page.goto((await renewNow.getAttribute('href'))!);
+    await page.waitForLoadState('load');
+
+    await selectPaymentMethod(page, config, false);
+    await selectSavedToken(page, 1);
+    await page.locator('#billing_first_name').fill('');
+    await clickPlaceOrder(page, { force: true });
+    await expect(page.locator('.woocommerce-error').first()).toContainText(/First name/i, { timeout: 60000 });
+
+    await page.locator('#billing_first_name').fill(billing.firstName);
+    await selectPaymentMethod(page, config, true);
+    await fillHostedSessionCC(page, cards.mastercard2, config);
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000 });
+    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+    const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+
+    const payDate = new Date().toISOString().slice(0, 19);
+    const logOffset = await getLogEntryCount(payDate);
+    await assertSubscriptionRenews(adminPage, config, opened, {
+      id: renewalAgreementId(config.paymentMethodSlug, opened.subscriptionId!, orderNumber),
+      referenceOrderId: transactionId!,
+    });
+    const logs: LogEntry[] = (await getLogs(payDate, '', logOffset)).logs[0]?.content ?? [];
+    const pay = logs.find((l) => l.request?.body?.apiOperation === 'PAY'
+      && l.request.body.transaction?.source === 'MERCHANT');
+    expect(pay?.response?.body?.sourceOfFunds?.provided?.card?.number, 'the renewal charges the new card')
+      .toContain(cards.mastercard2.number.slice(-4));
   });
 });

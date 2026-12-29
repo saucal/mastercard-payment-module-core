@@ -862,7 +862,7 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 		);
 
 		$saving_card = $this->is_forcing_save_payment_method( $order ) || $this->is_saving_payment_method() || WC()->session->get( 'PAYMENTS_CORE_HOOK_PREFIX_saving_payment_method' );
-		$using_token = $this->is_saved_payment_method() || ( 'CARD' === $session_data['sourceOfFunds']['type'] && isset( $session_data['sourceOfFunds']['token'] ) );
+		$using_token = $this->is_paying_with_saved_method( $order, $processing_3ds_callback );
 		if ( $saving_card || $using_token ) {
 			if ( ! isset( $payment_data['sourceOfFunds'] ) ) {
 				$payment_data['sourceOfFunds'] = array();
@@ -888,23 +888,15 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 			 * same way.
 			 *
 			 * Without an agreement, a card the payer picked from their saved
-			 * methods is STORED. After a 3DS challenge this runs in the callback,
-			 * where the posted token is gone; the choice was stored on the order
-			 * before the challenge. The session-derived token stays last: during a
-			 * new-card checkout the session can already carry one, and that case
-			 * really is TO_BE_STORED.
+			 * methods is STORED.
 			 */
-			$opens_agreement          = ! empty( $payment_data['agreement']['id'] );
-			$paying_with_saved_method = $this->is_saved_payment_method()
-				|| ( $processing_3ds_callback && $this->is_order( $order ) && 'yes' === $order->get_meta( 'PAYMENTS_CORE_HOOK_PREFIX_paying_with_saved_method' ) );
+			$opens_agreement = ! empty( $payment_data['agreement']['id'] );
 			if ( $opens_agreement ) {
-				$payment_data['sourceOfFunds']['provided']['card']['storedOnFile'] = 'TO_BE_STORED';
-			} elseif ( $paying_with_saved_method ) {
-				$payment_data['sourceOfFunds']['provided']['card']['storedOnFile'] = 'STORED';
-			} elseif ( $saving_card ) {
 				$payment_data['sourceOfFunds']['provided']['card']['storedOnFile'] = 'TO_BE_STORED';
 			} elseif ( $using_token ) {
 				$payment_data['sourceOfFunds']['provided']['card']['storedOnFile'] = 'STORED';
+			} else {
+				$payment_data['sourceOfFunds']['provided']['card']['storedOnFile'] = 'TO_BE_STORED';
 			}
 		}
 
@@ -912,7 +904,7 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 			$this->create_payment_transaction( $order, $unique_order_id, $transaction_id, $payment_data );
 		}
 
-		$saved_token_id = $this->maybe_save_cards( $order, $session_data );
+		$saved_token_id = $this->maybe_save_cards( $order, $session_data, $using_token );
 
 		$return_url = $this->get_return_url( $order );
 
@@ -1094,23 +1086,44 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 
 
 	/**
+	 * Whether the payer picked one of their saved cards for this payment.
+	 *
+	 * After a 3DS challenge this runs in the callback, where the posted token is
+	 * gone; the choice was stored on the order before the challenge.
+	 *
+	 * A token in the payment session is no proof: it stays there when the payer
+	 * picks a saved card, gets a form error and then types a new card, which is
+	 * the one the gateway charges.
+	 *
+	 * @param WC_Order|null $order                   Order object.
+	 * @param bool          $processing_3ds_callback Processing 3DS callback.
+	 * @return bool
+	 */
+	protected function is_paying_with_saved_method( $order, $processing_3ds_callback ) {
+		return $this->is_saved_payment_method()
+			|| ( $processing_3ds_callback && $this->is_order( $order ) && 'yes' === $order->get_meta( 'PAYMENTS_CORE_HOOK_PREFIX_paying_with_saved_method' ) );
+	}
+
+
+	/**
 	 * Maybe save the cards.
 	 *
 	 * @param WC_Order $order        Order object.
 	 * @param array    $session_data Session data.
+	 * @param bool     $using_token  Whether the payer picked a saved card.
 	 */
-	public function maybe_save_cards( $order, $session_data ) {
+	public function maybe_save_cards( $order, $session_data, $using_token ) {
 		$forced_save = $this->is_forcing_save_payment_method( $order );
 
 		if ( ! $forced_save && ! $this->saved_cards ) {
 			return;
 		}
 
-		if ( $this->is_saved_payment_method() || ( 'CARD' === $session_data['sourceOfFunds']['type'] && isset( $session_data['sourceOfFunds']['token'] ) ) ) {
+		if ( $using_token ) {
 			$current_token_id = null;
 			if ( $this->is_saved_payment_method() ) {
 				$current_token_id = $this->get_current_saved_payment_method();
-			} else {
+			} elseif ( isset( $session_data['sourceOfFunds']['token'] ) ) {
 				$tokens = $this->get_tokens();
 				foreach ( $tokens as $token ) {
 					if ( $token->get_token() === $session_data['sourceOfFunds']['token'] ) {

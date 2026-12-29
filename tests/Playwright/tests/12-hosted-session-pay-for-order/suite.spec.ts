@@ -140,6 +140,12 @@ test.describe.serial('Hosted Session - Pay For Order', () => {
       expectSessionPost: false, expectToken: false, expectCardDetailsFetch: false,
     });
 
+    // The choice of a saved card must survive the 3DS challenge.
+    const logs: LogEntry[] = (await getLogs(ctx.payDate, '', ctx.logOffset)).logs[0]?.content ?? [];
+    const pay = logs.find((l) => l.request?.body?.apiOperation === 'PAY'
+      && l.request.url?.includes(ctx.transactionId) && l.response?.body?.result === 'SUCCESS');
+    expect(pay?.request.body.sourceOfFunds?.provided?.card?.storedOnFile).toBe('STORED');
+
     await assertOrderComplete(ctx, config, { page, adminPage, emailPage }, {
       status: 'Processing',
       note: 'captured',
