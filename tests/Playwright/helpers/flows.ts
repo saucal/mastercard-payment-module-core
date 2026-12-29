@@ -272,7 +272,8 @@ export async function checkoutHostedSession(
 
   // The order-pay page has no scrapeable total; it comes off the REST order below.
   const pageTotal = opts.payForOrder ? '' : await extractOrderTotal(page);
-  const session = await extractSessionId(page);
+  // A saved card is paid with a session of its own, created on place-order.
+  const session = opts.savedTokenIndex === undefined ? await extractSessionId(page) : '';
 
   // Saved-token checkouts are the case where blocks can leave the submit button
   // stuck disabled; see clickPlaceOrder's own note.

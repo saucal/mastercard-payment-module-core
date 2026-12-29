@@ -1816,26 +1816,36 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 	}
 
 	/**
-	 * Update session with payment token.
+	 * Create a payment session that holds only a saved card.
 	 *
-	 * @param string $session_id       Session ID.
-	 * @param int    $payment_token_id Payment token ID.
-	 * @param bool   $return_response  Whether to return the response.
+	 * Never the session of the card fields: it may already hold a card the payer
+	 * typed, and the gateway charges the typed card of a session that holds both.
+	 *
+	 * @param int $payment_token_id Payment token ID.
 	 *
 	 * @return array
 	 */
-	protected function update_session_with_token( $session_id, $payment_token_id, $return_response = false ) {
+	protected function create_session_with_token( $payment_token_id ) {
 		$payment_token = $this->payment_token()->get_payment_token( $payment_token_id );
 
 		if ( ! $payment_token ) {
 			return array();
 		}
 
-		$payload = array(
-			'sourceOfFunds' => array(
-				'type'  => 'CARD',
-				'token' => $payment_token->get_token(),
-			),
+		$session_id = $this->create_gateway_session();
+
+		if ( ! $session_id ) {
+			return array();
+		}
+
+		$payload = array_merge(
+			$this->base_hosted_session_config(),
+			array(
+				'sourceOfFunds' => array(
+					'type'  => 'CARD',
+					'token' => $payment_token->get_token(),
+				),
+			)
 		);
 
 		$response = $this->api()->update_session( $session_id, $payload );
@@ -1845,18 +1855,12 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 			return array();
 		}
 
-		$data = array(
-			'id'      => $response['body']['session']['id'],
-			'version' => $response['body']['session']['version'],
-		);
-
-		if ( $return_response ) {
+		return array(
+			'id'       => $response['body']['session']['id'],
+			'version'  => $response['body']['session']['version'],
 			// Replicate the body structure, similar to what the JS API returns when updating a session.
-			$data['response']           = $response['body'];
-			$data['response']['status'] = 'ok';
-		}
-
-		return $data;
+			'response' => array_merge( $response['body'], array( 'status' => 'ok' ) ),
+		);
 	}
 
 
@@ -2185,19 +2189,11 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 			return $session_id;
 		}
 
-		$response = $this->api()->create_session(
-			array(
-				'session' => array(
-					'authenticationLimit' => self::HOSTED_SESSION_ATTEMPT_LIMIT,
-				),
-			)
-		);
+		$session_id = $this->create_gateway_session();
 
-		if ( ! $response['success'] || empty( $response['body']['session']['id'] ) ) {
+		if ( ! $session_id ) {
 			return '';
 		}
-
-		$session_id = $response['body']['session']['id'];
 
 		if ( ! empty( WC()->session ) ) {
 			WC()->session->set( $this->hosted_session_id_key(), $session_id );
@@ -2220,6 +2216,48 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 
 
 	/**
+	 * Create a session at the gateway.
+	 *
+	 * @return string Session ID, empty on failure.
+	 */
+	protected function create_gateway_session() {
+		$response = $this->api()->create_session(
+			array(
+				'session' => array(
+					'authenticationLimit' => self::HOSTED_SESSION_ATTEMPT_LIMIT,
+				),
+			)
+		);
+
+		return $response['success'] ? ( $response['body']['session']['id'] ?? '' ) : '';
+	}
+
+
+	/**
+	 * The configuration every hosted session needs, whatever is being paid.
+	 *
+	 * @return array
+	 */
+	protected function base_hosted_session_config() {
+		$config = array(
+			'order' => array(
+				'currency' => get_woocommerce_currency(),
+			),
+		);
+
+		if ( $this->enable_3ds ) {
+			$config['authentication'] = array(
+				'channel' => 'PAYER_BROWSER',
+				'purpose' => 'PAYMENT_TRANSACTION',
+			);
+			// add redirectResponseUrl maybe?
+		}
+
+		return $config;
+	}
+
+
+	/**
 	 * Maybe update hosted session configuration.
 	 *
 	 * @param string $session_id Session ID.
@@ -2232,23 +2270,11 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 
 		$session_config = WC()->session->get( $this->hosted_session_config_key( $current_hash ) );
 
-		$target_config = array(
-			'order' => array(
-				'currency' => get_woocommerce_currency(),
-			),
-		);
+		$target_config = $this->base_hosted_session_config();
 
 		$current_total = Utils::get_current_total_amount();
 		if ( $current_total > 0 ) {
 			$target_config['order']['amount'] = $current_total;
-		}
-
-		if ( $this->enable_3ds ) {
-			$target_config['authentication'] = array(
-				'channel' => 'PAYER_BROWSER',
-				'purpose' => 'PAYMENT_TRANSACTION',
-			);
-			// add redirectResponseUrl maybe?
 		}
 
 		if ( \is_add_payment_method_page() ) {
@@ -2937,16 +2963,15 @@ abstract class WC_Abstract_Payment_Gateway_CC extends WC_Abstract_Payment_Gatewa
 	}
 
 	/**
-	 * AJAX handler to update hosted session from token.
+	 * AJAX handler to get a payment session for a saved card.
 	 *
 	 * @return void
 	 */
 	public function ajax_update_hosted_session_from_token() {
 		$this->verify_ajax_nonce();
-		$session_id = wc_clean( wp_unslash( $_POST['PAYMENTS_CORE_HOOK_PREFIX_session_id'] ?? $this->hosted_session_id() ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Nonce verified in verify_ajax_nonce(); input sanitized via wc_clean().
-		$token_id   = wc_clean( wp_unslash( $_POST['PAYMENTS_CORE_HOOK_PREFIX_token_id'] ?? '' ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Nonce verified in verify_ajax_nonce(); input sanitized via wc_clean().
+		$token_id = wc_clean( wp_unslash( $_POST['PAYMENTS_CORE_HOOK_PREFIX_token_id'] ?? '' ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Nonce verified in verify_ajax_nonce(); input sanitized via wc_clean().
 
-		$updated_session = $this->update_session_with_token( $session_id, $token_id, true );
+		$updated_session = $this->create_session_with_token( $token_id );
 
 		if ( empty( $updated_session ) ) {
 			wp_send_json_error(

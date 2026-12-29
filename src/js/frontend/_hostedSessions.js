@@ -106,6 +106,13 @@ const hostedSessions = {
 			'checkout_error',
 			hostedSessions.unblockForm
 		);
+		// A saved card is paid with its own session, whose id is in the form when the payment fails.
+		// Put back the id of the card fields, or the next read of it would leave them on the wrong session.
+		jQuery( document.body ).on( 'checkout_error', () => {
+			if ( hostedSessions.sessionId ) {
+				hostedSessions.setSessionId( hostedSessions.sessionId );
+			}
+		} );
 		jQuery( document.body ).on(
 			'update_checkout',
 			hostedSessions.unblockForm
@@ -544,8 +551,6 @@ const hostedSessions = {
 	updateSessionFromToken( tokenId ) {
 		return new Promise( ( resolve, reject ) => {
 			const data = {};
-			data[ `${ hostedSessions.pluginPrefix }_session_id` ] =
-				hostedSessions.getSessionId();
 			data[ `${ hostedSessions.pluginPrefix }_token_id` ] = tokenId;
 
 			hostedSessions

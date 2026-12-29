@@ -1,15 +1,16 @@
 import { test, expect } from '../../fixtures/test';
-import { switchCheckoutMode, configureGateway } from '../../helpers/wc-api';
+import { switchCheckoutMode, configureGateway, getLogEntryCount, verifyOrderViaAPI } from '../../helpers/wc-api';
 import { addToCartAndCheckout } from '../../helpers/cart';
 import {
   fillBilling,
   selectPaymentMethod,
+  selectSavedToken,
   clickPlaceOrder,
   getCheckoutError,
   extractOrderTotal,
 } from '../../helpers/checkout';
 import { fillHostedSessionCC } from '../../helpers/hosted-session';
-import { requireDccOffer, assertNoDccQuote } from '../../helpers/dcc';
+import { requireDccOffer, answerDccOffer, assertNoDccQuote } from '../../helpers/dcc';
 import { waitForUnblock } from '../../helpers/block-ui';
 import {
   checkoutHostedSession,
@@ -18,6 +19,7 @@ import {
 } from '../../helpers/flows';
 import {
   assertOrderReceived,
+  assertChargedCard,
   assertDccOrderMeta,
   assertDccReceiptRow,
   assertDccAdminPanel,
@@ -25,6 +27,7 @@ import {
   assertDccQuoteInquiryLog,
 } from '../../helpers/assertions';
 import { navigateToOrder } from '../../helpers/admin-orders';
+import { frontendLogin } from '../../helpers/wp-login';
 import config from '../../plugin-config';
 import { cards } from '../../fixtures/cards';
 import { billing, uniqueEmail } from '../../fixtures/billing';
@@ -203,6 +206,35 @@ test.describe.serial('DCC - Hosted Session', () => {
       // Still the one card DCC-001 saved — paying with a token does not add another.
       myAccount: { ...returning, expectedCards: 1 },
     });
+  });
+
+  // === DCC-028: A quote for a typed card must not make it the card that pays ===
+
+  test('DCC-028 - Quote a new card, then pay with a saved one', async ({ page }) => {
+    /**
+     * Quoting a typed card stores it in the payment session, so with DCC on no
+     * form error is needed for suite 01's MC-090: typing a card was enough.
+     */
+    await frontendLogin(page, returning.email, returning.password);
+    const logOffset = await getLogEntryCount(new Date().toISOString().slice(0, 19));
+    const payDate = await addToCartAndCheckout(page, config.products.physical);
+
+    await selectPaymentMethod(page, config, true);
+    await fillHostedSessionCC(page, cards.visaFrictionless, config);
+    const typedQuote = await requireDccOffer(page, config);
+
+    await selectSavedToken(page, 1);
+    await expect
+      .poll(() => requireDccOffer(page, config), { message: 'a new quote, for the saved card', timeout: 30_000 })
+      .not.toBe(typedQuote);
+    expect(await answerDccOffer(page, config, 'accept')).toBe(true);
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000 });
+
+    const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
+    const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
+    await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
+    await assertDccOrderMeta(orderNumber, config, { payerCurrency: PAYER_CURRENCY });
   });
 
   // === DCC-005: Setting off ⇒ no quote at all ===
