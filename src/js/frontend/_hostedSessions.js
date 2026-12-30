@@ -125,19 +125,31 @@ const hostedSessions = {
 			) {
 				return;
 			}
-			// WooCommerce opened the default payment method's box, so this one may be closed and not set up.
-			const isClosed = jQuery(
-				`.payment_box.payment_method_${ hostedSessions.pluginPrefix }`
-			).is( ':hidden' );
-			if ( isClosed ) {
+			// WooCommerce set the page up for the default payment method and card: this one's box may be
+			// closed, and the fields of a new card hidden.
+			const savedToken = hostedSessions.isSavedToken();
+			const needsSetup =
+				savedToken !== hostedSessions.selectedTokenId ||
+				( ! savedToken && hostedSessions.$ccFieldset.is( ':hidden' ) );
+			if (
+				jQuery(
+					`.payment_box.payment_method_${ hostedSessions.pluginPrefix }`
+				).is( ':hidden' )
+			) {
 				jQuery(
 					`#payment_method_${ hostedSessions.pluginPrefix }`
 				).trigger( 'click' );
 			}
-			if (
-				isClosed ||
-				hostedSessions.isSavedToken() !== hostedSessions.selectedTokenId
-			) {
+			if ( ! needsSetup ) {
+				return;
+			}
+			const $card = jQuery(
+				`input[name="wc-${ hostedSessions.pluginPrefix }-payment-token"]:checked`
+			);
+			if ( $card.length ) {
+				// WooCommerce shows or hides the fields on this event, and initHostedSession() runs on it.
+				$card.trigger( 'change' );
+			} else {
 				hostedSessions.initHostedSession();
 			}
 		} );

@@ -192,7 +192,7 @@ Three installs bring that down proportionally.
 - **19** (DCC, hosted session, classic) — green. DCC-001..006 on
   mastercardEurFrictionless/EUR, DCC-027..032, DCC-034 and DCC-036 on saved cards, DCC-035,
   DCC-037 and DCC-038 on a card stored before it is fully typed,
-  DCC-039 on going back to the pay page, plus DCC-013..019 from the shared card factory.
+  DCC-039 and DCC-040 on going back to the pay page, plus DCC-013..019 from the shared card factory.
 - **20** (pre-orders) — green. PO-005 is a deliberate `test.fail()`: it documents
   a real gateway bug, so it turns **red when the bug is fixed**. See the Task 9
   notes in `docs/superpowers/plans/2026-08-13-v2-dcc-preorders-test-suites.md`.

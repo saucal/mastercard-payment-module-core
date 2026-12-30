@@ -527,31 +527,43 @@ test.describe.serial('DCC - Hosted Session', () => {
     await assertDccOrderMeta(String(orderId), config, { payerCurrency: currency });
   });
 
-  // === DCC-039: The browser puts back a payment method that is not the default ===
+  // === DCC-039, DCC-040: The browser puts back a new card without telling the page ===
 
-  test('DCC-039 - Back on the pay page opens the card form again', async ({ page }) => {
-    // Own settings: this must hold when run alone or retried.
-    await switchCheckoutMode('classic');
-    await configureGateway(config, { ...DCC_ON });
-    const { orderId, orderKey, paymentUrl } = await createPendingOrder({
-      productId: config.products.physical, email: uniqueEmail(), billing,
+  for (const { id, title, signedIn } of [
+    { id: 'DCC-039', title: 'Back on the pay page opens the card form again', signedIn: false },
+    { id: 'DCC-040', title: 'Back on the pay page shows the new card form over saved cards', signedIn: true },
+  ]) {
+    test(`${id} - ${title}`, async ({ page }) => {
+      // Own settings: this must hold when run alone or retried.
+      await switchCheckoutMode('classic');
+      await configureGateway(config, { ...DCC_ON });
+      if (signedIn) await frontendLogin(page, returning.email, returning.password);
+      const { orderId, orderKey, paymentUrl } = await createPendingOrder({
+        productId: config.products.physical,
+        ...(signedIn ? { customerId: await findCustomerIdByEmail(returning.email) } : {}),
+        email: signedIn ? returning.email : uniqueEmail(),
+        billing,
+      });
+      await page.goto(paymentUrl || `/checkout/order-pay/${orderId}/?pay_for_order=true&key=${orderKey}`);
+      const method = page.locator(`#payment_method_${config.paymentMethodSlug}`);
+      if (!signedIn) await expect(method, 'another payment method is the default').not.toBeChecked();
+      await selectPaymentMethod(page, config, signedIn);
+
+      await page.goto('/my-account/');
+      await page.goBack();
+      await expect(method, 'the browser keeps the payment method').toBeChecked();
+      if (signedIn) {
+        await expect(page.locator(`#wc-${config.paymentMethodSlug}-payment-token-new`), 'the browser keeps the new card').toBeChecked();
+      }
+      await expect(page.locator(`.${config.paymentMethodSlug}-payment-form`), 'the card form').toBeVisible();
+      await fillHostedSessionCC(page, dccCard, config);
+      await requireDccOffer(page, config);
+      expect(await answerDccOffer(page, config, 'accept')).toBe(true);
+      await clickPlaceOrder(page);
+      await page.waitForURL(/order-received/, { timeout: 60000 });
+      await assertDccOrderMeta(String(orderId), config, { payerCurrency: PAYER_CURRENCY });
     });
-    await page.goto(paymentUrl || `/checkout/order-pay/${orderId}/?pay_for_order=true&key=${orderKey}`);
-    const method = page.locator(`#payment_method_${config.paymentMethodSlug}`);
-    await expect(method, 'another payment method is the default').not.toBeChecked();
-    await selectPaymentMethod(page, config);
-
-    await page.goto('/my-account/');
-    await page.goBack();
-    await expect(method, 'the browser keeps the payment method').toBeChecked();
-    await expect(page.locator(`.payment_box.payment_method_${config.paymentMethodSlug}`), 'the card form').toBeVisible();
-    await fillHostedSessionCC(page, dccCard, config);
-    await requireDccOffer(page, config);
-    expect(await answerDccOffer(page, config, 'accept')).toBe(true);
-    await clickPlaceOrder(page);
-    await page.waitForURL(/order-received/, { timeout: 60000 });
-    await assertDccOrderMeta(String(orderId), config, { payerCurrency: PAYER_CURRENCY });
-  });
+  }
 
   // === DCC-005: Setting off ⇒ no quote at all ===
 
