@@ -455,6 +455,35 @@ test.describe.serial('DCC - Hosted Session', () => {
       .toContainText(PAYER_CURRENCY, { timeout: 30_000 });
   });
 
+  // === DCC-038: The card fields are replaced with an edit still waiting to be stored ===
+
+  test('DCC-038 - New card fields work after an edit was waiting to be stored', async ({ page }) => {
+    // Own settings: this must hold when run alone or retried.
+    await switchCheckoutMode('classic');
+    await configureGateway(config, { ...DCC_ON });
+    await addToCartAndCheckout(page, config.products.physical);
+    await fillBilling(page, { ...billing, email: uniqueEmail() });
+    await selectPaymentMethod(page, config);
+
+    // The number is never stored, so the rest of the card waits for it.
+    await typeNumberAndHoldStore(page, dccCard, config);
+    await fillHostedSessionCCPartial(page, config, { month: dccCard.month, year: dccCard.year });
+    const sessionId = await page.locator(`#${config.paymentMethodSlug}_session_id`).inputValue();
+
+    // A new postcode renders the payment box again.
+    const rendered = page.waitForResponse(/wc-ajax=update_order_review/);
+    await page.locator('#billing_postcode').clear();
+    await page.locator('#billing_postcode').pressSequentially('33127');
+    await page.keyboard.press('Tab');
+    expect(await (await rendered).text(), 'fields for the same session').toContain(sessionId);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+
+    await waitForUnblock(page);
+    await fillHostedSessionCC(page, dccCard, config);
+    await expect(page.locator(`#${config.paymentMethodSlug}_currency_conversion`), 'the offer')
+      .toContainText(PAYER_CURRENCY, { timeout: 30_000 });
+  });
+
   // === DCC-036: The browser puts back the picked card without telling the page ===
 
   test('DCC-036 - Back on the pay page offers for the card that is picked', async ({ page }) => {
