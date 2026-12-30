@@ -17,7 +17,7 @@ const hostedSessions = {
 	selectedTokenId: false,
 	dirtyFields: {},
 	runningCheck: null,
-	nextCheck: [],
+	waitingForCheck: [],
 
 	init() {
 		if ( ! core_gateway_params || ! core_gateway_params.pluginPrefix ) {
@@ -279,6 +279,8 @@ const hostedSessions = {
 					callbacks: {
 						initialized: ( response ) => {
 							clearTimeout( hostedSessions.initWatchdog );
+							// The fields that were replaced never answer it: the next one runs for all.
+							hostedSessions.runningCheck = null;
 							if ( response?.status && response.status !== 'ok' ) {
 								hostedSessions.failInitialization();
 								// Fields of an expired session fail to initialize.
@@ -297,9 +299,6 @@ const hostedSessions = {
 								'.input-text, select, input:checkbox',
 								hostedSessions.preventPropagation
 							);
-
-							// The fields that were replaced never answer a check that was running.
-							hostedSessions.dropRunningCheck();
 
 							// Initial validation of fields
 							hostedSessions
@@ -418,50 +417,42 @@ const hostedSessions = {
 	},
 
 	// The gateway script answers only its newest check, and can mix late answers to the
-	// one before into it. So run one at a time; calls made meanwhile share the next one.
+	// one before into it. So run one at a time, and again if another was asked for meanwhile.
 	validateForm() {
 		return new Promise( ( resolve ) => {
-			hostedSessions.nextCheck.push( resolve );
+			hostedSessions.waitingForCheck.push( resolve );
 			if ( ! hostedSessions.runningCheck ) {
-				hostedSessions.runNextCheck();
+				hostedSessions.runCheck();
 			}
 		} );
 	},
 
-	runNextCheck() {
-		const check = hostedSessions.nextCheck;
+	runCheck() {
+		const check = {};
+		const asked = hostedSessions.waitingForCheck.length;
 		hostedSessions.runningCheck = check;
-		hostedSessions.nextCheck = [];
 
 		PaymentSession.validate( 'card', ( results ) => {
 			if ( hostedSessions.runningCheck !== check ) {
 				return;
 			}
 
-			for ( const role in results.card ) {
-				if (
-					results.card[ role ].errorReason ===
-					'AWAITING_SERVER_RESPONSE'
-				) {
-					hostedSessions.dropRunningCheck();
-					hostedSessions.runNextCheck();
-					return;
-				}
+			if (
+				hostedSessions.waitingForCheck.length > asked ||
+				Object.values( results.card ).some(
+					( result ) =>
+						result.errorReason === 'AWAITING_SERVER_RESPONSE'
+				)
+			) {
+				hostedSessions.runCheck();
+				return;
 			}
 
 			hostedSessions.runningCheck = null;
-			check.forEach( ( resolve ) => resolve( results ) );
-			if ( hostedSessions.nextCheck.length ) {
-				hostedSessions.runNextCheck();
-			}
+			hostedSessions.waitingForCheck
+				.splice( 0 )
+				.forEach( ( resolve ) => resolve( results ) );
 		} );
-	},
-
-	dropRunningCheck() {
-		hostedSessions.nextCheck.unshift(
-			...( hostedSessions.runningCheck || [] )
-		);
-		hostedSessions.runningCheck = null;
 	},
 
 	validateCardFields( fieldResults, allowEmpty = true, doDCC = true ) {

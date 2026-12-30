@@ -357,7 +357,10 @@ test.describe.serial('Hosted Session - Capture - Classic', () => {
      * Reporting every change twice makes them overlap each time.
      */
     const pageErrors: string[] = [];
-    page.on('pageerror', (error) => pageErrors.push(error.message));
+    page.on('pageerror', ({ message }) => {
+      // The gateway's own script throws this one, with no effect.
+      if (!message.includes('contentWindow')) pageErrors.push(message);
+    });
     await page.route(/\/form\/version\/.*\/session\.js/, async (route) => {
       const response = await route.fetch();
       await route.fulfill({
