@@ -37,9 +37,7 @@ import { describeDccCardCases } from '../_shared/dcc-card-cases';
 
 /**
  * The card that draws a real conversion offer, and the currency MPGS quotes it
- * in. Both from docs/superpowers/notes/2026-08-13-dcc-preorder-discovery.md,
- * which probed all six fixture PANs: four return Accept/Reject radios and two
- * return the hidden `Unavailable` shape.
+ * in. See its comment in fixtures/cards.ts.
  *
  * mastercardEurFrictionless specifically — it quotes AND skips the 3DS challenge, so a DCC
  * failure is never confused with an ACS one. Do NOT swap in `mastercard`: it
@@ -424,9 +422,9 @@ test.describe.serial('DCC - Hosted Session', () => {
       .toContainText(PAYER_CURRENCY, { timeout: 30_000 });
   });
 
-  // === DCC-037: The card is stored while its security code is half typed ===
+  // === DCC-037: The card is stored before its security code is complete ===
 
-  test('DCC-037 - Offer appears once a half-typed security code is completed', async ({ page }) => {
+  test('DCC-037 - Offer appears after the gateway refused the security code', async ({ page }) => {
     // Own settings: this must hold when run alone or retried.
     await switchCheckoutMode('classic');
     await configureGateway(config, { ...DCC_ON });
@@ -436,9 +434,11 @@ test.describe.serial('DCC - Hosted Session', () => {
 
     // Refuse the code as the gateway does when it stores the card before the code is complete.
     let refuse = true;
+    let refused = 0;
     await page.route(/\/form\/version\/.*\/session\//, async (route) => {
       if (route.request().method() !== 'PUT' || !refuse) return route.continue();
       const response = await route.fetch();
+      refused++;
       await route.fulfill({
         response, json: { errors: { securityCode: 'invalid' }, status: 'fields_in_error', version: '100' },
       });
@@ -448,6 +448,8 @@ test.describe.serial('DCC - Hosted Session', () => {
     await fillHostedSessionCCPartial(page, config, { number: dccCard.number, month: dccCard.month, year: dccCard.year });
     // Let every store the number and expiry date ask for end.
     while (await page.waitForResponse(isStore, { timeout: 5000 }).then(() => true, () => false));
+    expect(refused, 'stores refused').toBeGreaterThan(0);
+    await expect(page.locator(`#${config.paymentMethodSlug}_dcc_request_id`), 'no offer yet').toHaveValue('');
     refuse = false;
     await fillHostedSessionCCPartial(page, config, { cvv: dccCard.cvv });
 
