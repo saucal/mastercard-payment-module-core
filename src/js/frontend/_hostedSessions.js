@@ -202,7 +202,6 @@ const hostedSessions = {
 		) {
 			// Nor are they ready to be stored: what was typed in the old ones must not ask for it.
 			hostedSessions.dirtyFields = {};
-			hostedSessions.dcc.requestAgain = false;
 			hostedSessions.handlePaymentResponse( {
 				status: 'fields_removed',
 			} );
