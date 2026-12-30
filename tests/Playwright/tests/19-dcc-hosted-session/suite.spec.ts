@@ -1,5 +1,7 @@
 import { test, expect } from '../../fixtures/test';
-import { switchCheckoutMode, configureGateway, getLogEntryCount, verifyOrderViaAPI } from '../../helpers/wc-api';
+import {
+  switchCheckoutMode, configureGateway, createPendingOrder, findCustomerIdByEmail, getLogEntryCount, verifyOrderViaAPI,
+} from '../../helpers/wc-api';
 import { addToCartAndCheckout } from '../../helpers/cart';
 import {
   fillBilling,
@@ -9,7 +11,7 @@ import {
   getCheckoutError,
   extractOrderTotal,
 } from '../../helpers/checkout';
-import { fillHostedSessionCC, typeNumberAndHoldStore } from '../../helpers/hosted-session';
+import { fillHostedSessionCC, fillHostedSessionCCPartial, typeNumberAndHoldStore } from '../../helpers/hosted-session';
 import { requireDccOffer, answerDccOffer, assertNoDccQuote } from '../../helpers/dcc';
 import { waitForUnblock } from '../../helpers/block-ui';
 import {
@@ -35,11 +37,9 @@ import { describeDccCardCases } from '../_shared/dcc-card-cases';
 
 /**
  * The card that draws a real conversion offer, and the currency MPGS quotes it
- * in. Both from docs/superpowers/notes/2026-08-13-dcc-preorder-discovery.md,
- * which probed all six fixture PANs: four return Accept/Reject radios and two
- * return the hidden `Unavailable` shape.
+ * in. See its comment in fixtures/cards.ts.
  *
- * visaFrictionless specifically — it quotes AND skips the 3DS challenge, so a DCC
+ * mastercardEurFrictionless specifically — it quotes AND skips the 3DS challenge, so a DCC
  * failure is never confused with an ACS one. Do NOT swap in `mastercard`: it
  * returns Unavailable, and requireDccOffer would fail with nothing wrong.
  */
@@ -389,6 +389,179 @@ test.describe.serial('DCC - Hosted Session', () => {
       const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
       const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
       await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
+    });
+  }
+
+  // === DCC-035: The rest of the card is typed while its number is being stored ===
+
+  test('DCC-035 - Offer appears when the card is typed faster than it is stored', async ({ page }) => {
+    // Own settings: this must hold when run alone or retried.
+    await switchCheckoutMode('classic');
+    await configureGateway(config, { ...DCC_ON });
+    await addToCartAndCheckout(page, config.products.physical);
+    await fillBilling(page, { ...billing, email: uniqueEmail() });
+    await selectPaymentMethod(page, config);
+
+    // Keep the gateway's first answer, which misses the expiry date, until the whole card is typed.
+    let release = () => {};
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let firstAnswer: string | undefined;
+    await page.route(/\/form\/version\/.*\/session\//, async (route) => {
+      if (route.request().method() !== 'PUT' || firstAnswer !== undefined) return route.continue();
+      firstAnswer = '';
+      const response = await route.fetch();
+      firstAnswer = await response.text();
+      await released;
+      await route.fulfill({ response });
+    });
+    await fillHostedSessionCC(page, dccCard, config);
+    expect(firstAnswer, 'the first answer misses the expiry date').toContain('fields_in_error');
+    release();
+
+    await expect(page.locator(`#${config.paymentMethodSlug}_currency_conversion`), 'the offer')
+      .toContainText(PAYER_CURRENCY, { timeout: 30_000 });
+  });
+
+  // === DCC-037: The card is stored before its security code is complete ===
+
+  test('DCC-037 - Offer appears after the gateway refused the security code', async ({ page }) => {
+    // Own settings: this must hold when run alone or retried.
+    await switchCheckoutMode('classic');
+    await configureGateway(config, { ...DCC_ON });
+    await addToCartAndCheckout(page, config.products.physical);
+    await fillBilling(page, { ...billing, email: uniqueEmail() });
+    await selectPaymentMethod(page, config);
+
+    // Refuse the code as the gateway does when it stores the card before the code is complete.
+    let refuse = true;
+    let refused = 0;
+    await page.route(/\/form\/version\/.*\/session\//, async (route) => {
+      if (route.request().method() !== 'PUT' || !refuse) return route.continue();
+      const response = await route.fetch();
+      refused++;
+      await route.fulfill({
+        response, json: { errors: { securityCode: 'invalid' }, status: 'fields_in_error', version: '100' },
+      });
+    });
+    const isStore = (r: { url(): string; request(): { method(): string } }) =>
+      r.request().method() === 'PUT' && /\/form\/version\/.*\/session\//.test(r.url());
+    await fillHostedSessionCCPartial(page, config, { number: dccCard.number, month: dccCard.month, year: dccCard.year });
+    // Let every store the number and expiry date ask for end.
+    while (await page.waitForResponse(isStore, { timeout: 5000 }).then(() => true, () => false));
+    expect(refused, 'stores refused').toBeGreaterThan(0);
+    await expect(page.locator(`#${config.paymentMethodSlug}_dcc_request_id`), 'no offer yet').toHaveValue('');
+    refuse = false;
+    await fillHostedSessionCCPartial(page, config, { cvv: dccCard.cvv });
+
+    await expect(page.locator(`#${config.paymentMethodSlug}_currency_conversion`), 'the offer')
+      .toContainText(PAYER_CURRENCY, { timeout: 30_000 });
+  });
+
+  // === DCC-038: The card fields are replaced with an edit still waiting to be stored ===
+
+  test('DCC-038 - New card fields work after an edit was waiting to be stored', async ({ page }) => {
+    // Own settings: this must hold when run alone or retried.
+    await switchCheckoutMode('classic');
+    await configureGateway(config, { ...DCC_ON });
+    await addToCartAndCheckout(page, config.products.physical);
+    await fillBilling(page, { ...billing, email: uniqueEmail() });
+    await selectPaymentMethod(page, config);
+
+    // The number is never stored, so the rest of the card waits for it.
+    await typeNumberAndHoldStore(page, dccCard, config);
+    await fillHostedSessionCCPartial(page, config, { month: dccCard.month, year: dccCard.year });
+    const sessionId = await page.locator(`#${config.paymentMethodSlug}_session_id`).inputValue();
+
+    // A new postcode renders the payment box again.
+    const rendered = page.waitForResponse(/wc-ajax=update_order_review/);
+    await page.locator('#billing_postcode').clear();
+    await page.locator('#billing_postcode').pressSequentially('33127');
+    await page.keyboard.press('Tab');
+    expect(await (await rendered).text(), 'fields for the same session').toContain(sessionId);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+
+    await waitForUnblock(page);
+    await fillHostedSessionCC(page, dccCard, config);
+    await expect(page.locator(`#${config.paymentMethodSlug}_currency_conversion`), 'the offer')
+      .toContainText(PAYER_CURRENCY, { timeout: 30_000 });
+  });
+
+  // === DCC-036: The browser puts back the picked card without telling the page ===
+
+  test('DCC-036 - Back on the pay page offers for the card that is picked', async ({ page }) => {
+    // A second saved card, with an offer in another currency.
+    await checkoutHostedSession(page, config, {
+      productId: config.products.physical,
+      card: cards.visaFrictionless,
+      loginAs: returning,
+      useNewToken: true,
+      saveCard: true,
+      requireDccOffer: true,
+    });
+    const { orderId, orderKey, paymentUrl } = await createPendingOrder({
+      productId: config.products.physical,
+      customerId: await findCustomerIdByEmail(returning.email),
+      email: returning.email,
+      billing,
+    });
+    await page.goto(paymentUrl || `/checkout/order-pay/${orderId}/?pay_for_order=true&key=${orderKey}`);
+    await selectPaymentMethod(page, config);
+
+    const savedCards = page.locator('li.woocommerce-SavedPaymentMethods-token');
+    await expect(savedCards).toHaveCount(2);
+    const notDefault = savedCards.filter({ has: page.locator('input:not(:checked)') });
+    const [currency, otherCurrency] = /1271/.test(await notDefault.innerText()) ? ['EUR', 'GBP'] : ['GBP', 'EUR'];
+    const quoteArea = page.locator(`#${config.paymentMethodSlug}_currency_conversion`);
+    await expect(quoteArea).toContainText(otherCurrency, { timeout: 30_000 });
+    const picked = await notDefault.locator('input').getAttribute('id');
+    await notDefault.locator('label').click();
+    await expect(quoteArea).toContainText(currency, { timeout: 30_000 });
+
+    await page.goto('/my-account/');
+    await page.goBack();
+    await expect(page.locator(`#${picked}`), 'the browser keeps the picked card').toBeChecked();
+    await expect(quoteArea, "the picked card's offer").toContainText(currency, { timeout: 30_000 });
+    expect(await answerDccOffer(page, config, 'accept')).toBe(true);
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000 });
+    await assertDccOrderMeta(String(orderId), config, { payerCurrency: currency });
+  });
+
+  // === DCC-039, DCC-040: The browser puts back a new card without telling the page ===
+
+  for (const { id, title, signedIn } of [
+    { id: 'DCC-039', title: 'Back on the pay page opens the card form again', signedIn: false },
+    { id: 'DCC-040', title: 'Back on the pay page shows the new card form over saved cards', signedIn: true },
+  ]) {
+    test(`${id} - ${title}`, async ({ page }) => {
+      // Own settings: this must hold when run alone or retried.
+      await switchCheckoutMode('classic');
+      await configureGateway(config, { ...DCC_ON });
+      if (signedIn) await frontendLogin(page, returning.email, returning.password);
+      const { orderId, orderKey, paymentUrl } = await createPendingOrder({
+        productId: config.products.physical,
+        ...(signedIn ? { customerId: await findCustomerIdByEmail(returning.email) } : {}),
+        email: signedIn ? returning.email : uniqueEmail(),
+        billing,
+      });
+      await page.goto(paymentUrl || `/checkout/order-pay/${orderId}/?pay_for_order=true&key=${orderKey}`);
+      const method = page.locator(`#payment_method_${config.paymentMethodSlug}`);
+      if (!signedIn) await expect(method, 'another payment method is the default').not.toBeChecked();
+      await selectPaymentMethod(page, config, signedIn);
+
+      await page.goto('/my-account/');
+      await page.goBack();
+      await expect(method, 'the browser keeps the payment method').toBeChecked();
+      if (signedIn) {
+        await expect(page.locator(`#wc-${config.paymentMethodSlug}-payment-token-new`), 'the browser keeps the new card').toBeChecked();
+      }
+      await expect(page.locator(`.${config.paymentMethodSlug}-payment-form`), 'the card form').toBeVisible();
+      await fillHostedSessionCC(page, dccCard, config);
+      await requireDccOffer(page, config);
+      expect(await answerDccOffer(page, config, 'accept')).toBe(true);
+      await clickPlaceOrder(page);
+      await page.waitForURL(/order-received/, { timeout: 60000 });
+      await assertDccOrderMeta(String(orderId), config, { payerCurrency: PAYER_CURRENCY });
     });
   }
 

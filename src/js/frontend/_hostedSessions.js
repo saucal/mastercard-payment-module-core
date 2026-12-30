@@ -117,6 +117,42 @@ const hostedSessions = {
 			'update_checkout',
 			hostedSessions.unblockForm
 		);
+		// Going back to the page, the browser selects the payer's card again without a change event.
+		jQuery( window ).on( 'pageshow', () => {
+			if (
+				hostedSessions.isWooBlocks() ||
+				! hostedSessions.isPaymentMethodSelected()
+			) {
+				return;
+			}
+			// WooCommerce set the page up for the default payment method and card: this one's box may be
+			// closed, and the fields of a new card hidden.
+			const savedToken = hostedSessions.isSavedToken();
+			const needsSetup =
+				savedToken !== hostedSessions.selectedTokenId ||
+				( ! savedToken && hostedSessions.$ccFieldset.is( ':hidden' ) );
+			if (
+				jQuery(
+					`.payment_box.payment_method_${ hostedSessions.pluginPrefix }`
+				).is( ':hidden' )
+			) {
+				jQuery(
+					`#payment_method_${ hostedSessions.pluginPrefix }`
+				).trigger( 'click' );
+			}
+			if ( ! needsSetup ) {
+				return;
+			}
+			const $card = jQuery(
+				`input[name="wc-${ hostedSessions.pluginPrefix }-payment-token"]:checked`
+			);
+			if ( $card.length ) {
+				// WooCommerce shows or hides the fields on this event, and initHostedSession() runs on it.
+				$card.trigger( 'change' );
+			} else {
+				hostedSessions.initHostedSession();
+			}
+		} );
 
 		const $checkout_form = jQuery(
 			'form.woocommerce-checkout, form.wc-block-checkout__form'
@@ -176,6 +212,8 @@ const hostedSessions = {
 				'configured-scope'
 			)
 		) {
+			// Nor are they ready to be stored: what was typed in the old ones must not ask for it.
+			hostedSessions.dirtyFields = {};
 			hostedSessions.handlePaymentResponse( {
 				status: 'fields_removed',
 			} );
@@ -535,6 +573,8 @@ const hostedSessions = {
 			return new Promise( ( resolve, reject ) => {
 				try {
 					hostedSessions.lastSessionUpdateResponse = {};
+					// Not once answered: that would forget what the payer types meanwhile.
+					hostedSessions.dirtyFields = {};
 					PaymentSession.updateSessionFromForm(
 						'card',
 						undefined,
@@ -548,7 +588,6 @@ const hostedSessions = {
 				hostedSessions.$eventProxy.one(
 					'payment_response',
 					function ( e, response ) {
-						hostedSessions.dirtyFields = {};
 						if (
 							hostedSessions.maybeResetPaymentSession(
 								response?.status
@@ -1402,6 +1441,7 @@ const hostedSessions = {
 	dcc: {
 		checked: false,
 		requesting: false,
+		requestAgain: false,
 		currentNumber: null,
 		currentQuote: false,
 		currentQuoteKey: false,
@@ -1446,6 +1486,7 @@ const hostedSessions = {
 			}
 
 			if ( hostedSessions.dcc.requesting ) {
+				hostedSessions.dcc.requestAgain = true;
 				return hostedSessions.dcc.requestPromise || Promise.resolve();
 			}
 
@@ -1462,6 +1503,7 @@ const hostedSessions = {
 			}
 
 			hostedSessions.dcc.requesting = true;
+			hostedSessions.dcc.requestAgain = false;
 
 			// Clean any previously set quotes
 			hostedSessions.dcc.setQuoteArea( '' );
@@ -1501,8 +1543,11 @@ const hostedSessions = {
 					hostedSessions.dcc.requesting = false;
 				} )
 				.then( () => {
-					// The payer picked another card meanwhile: get that card's quote.
-					if ( hostedSessions.selectedTokenId !== quotedTokenId ) {
+					// The payer edited the card or picked another one meanwhile: get that card's quote.
+					if (
+						hostedSessions.dcc.requestAgain ||
+						hostedSessions.selectedTokenId !== quotedTokenId
+					) {
 						return hostedSessions.dcc.maybeTriggerCurrencyConversion();
 					}
 				} );
@@ -1557,7 +1602,11 @@ const hostedSessions = {
 						'number',
 						'expiryMonth',
 						'expiryYear',
-					] )
+					] ) ||
+					// The last answer may have refused the code, half typed.
+					( hostedSessions.fieldIsDirty( 'securityCode' ) &&
+						hostedSessions.lastSessionUpdateResponse?.status !==
+							'ok' )
 				) {
 					promise = hostedSessions.updateSession();
 				} else {
