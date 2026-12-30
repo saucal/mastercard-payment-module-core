@@ -535,6 +535,8 @@ const hostedSessions = {
 			return new Promise( ( resolve, reject ) => {
 				try {
 					hostedSessions.lastSessionUpdateResponse = {};
+					// Not once answered: that would forget what the payer types meanwhile.
+					hostedSessions.dirtyFields = {};
 					PaymentSession.updateSessionFromForm(
 						'card',
 						undefined,
@@ -548,7 +550,6 @@ const hostedSessions = {
 				hostedSessions.$eventProxy.one(
 					'payment_response',
 					function ( e, response ) {
-						hostedSessions.dirtyFields = {};
 						if (
 							hostedSessions.maybeResetPaymentSession(
 								response?.status
@@ -1402,6 +1403,7 @@ const hostedSessions = {
 	dcc: {
 		checked: false,
 		requesting: false,
+		requestAgain: false,
 		currentNumber: null,
 		currentQuote: false,
 		currentQuoteKey: false,
@@ -1446,6 +1448,7 @@ const hostedSessions = {
 			}
 
 			if ( hostedSessions.dcc.requesting ) {
+				hostedSessions.dcc.requestAgain = true;
 				return hostedSessions.dcc.requestPromise || Promise.resolve();
 			}
 
@@ -1462,6 +1465,7 @@ const hostedSessions = {
 			}
 
 			hostedSessions.dcc.requesting = true;
+			hostedSessions.dcc.requestAgain = false;
 
 			// Clean any previously set quotes
 			hostedSessions.dcc.setQuoteArea( '' );
@@ -1501,8 +1505,11 @@ const hostedSessions = {
 					hostedSessions.dcc.requesting = false;
 				} )
 				.then( () => {
-					// The payer picked another card meanwhile: get that card's quote.
-					if ( hostedSessions.selectedTokenId !== quotedTokenId ) {
+					// The payer edited the card or picked another one meanwhile: get that card's quote.
+					if (
+						hostedSessions.dcc.requestAgain ||
+						hostedSessions.selectedTokenId !== quotedTokenId
+					) {
 						return hostedSessions.dcc.maybeTriggerCurrencyConversion();
 					}
 				} );
@@ -1557,7 +1564,11 @@ const hostedSessions = {
 						'number',
 						'expiryMonth',
 						'expiryYear',
-					] )
+					] ) ||
+					// The last answer may have refused the code, half typed.
+					( hostedSessions.fieldIsDirty( 'securityCode' ) &&
+						hostedSessions.lastSessionUpdateResponse?.status !==
+							'ok' )
 				) {
 					promise = hostedSessions.updateSession();
 				} else {

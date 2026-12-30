@@ -9,7 +9,7 @@ import {
   getCheckoutError,
   extractOrderTotal,
 } from '../../helpers/checkout';
-import { fillHostedSessionCC, typeNumberAndHoldStore } from '../../helpers/hosted-session';
+import { fillHostedSessionCC, fillHostedSessionCCPartial, typeNumberAndHoldStore } from '../../helpers/hosted-session';
 import { requireDccOffer, answerDccOffer, assertNoDccQuote } from '../../helpers/dcc';
 import { waitForUnblock } from '../../helpers/block-ui';
 import {
@@ -39,7 +39,7 @@ import { describeDccCardCases } from '../_shared/dcc-card-cases';
  * which probed all six fixture PANs: four return Accept/Reject radios and two
  * return the hidden `Unavailable` shape.
  *
- * visaFrictionless specifically — it quotes AND skips the 3DS challenge, so a DCC
+ * mastercardEurFrictionless specifically — it quotes AND skips the 3DS challenge, so a DCC
  * failure is never confused with an ACS one. Do NOT swap in `mastercard`: it
  * returns Unavailable, and requireDccOffer would fail with nothing wrong.
  */
@@ -391,6 +391,67 @@ test.describe.serial('DCC - Hosted Session', () => {
       await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: dccCard });
     });
   }
+
+  // === DCC-035: The rest of the card is typed while its number is being stored ===
+
+  test('DCC-035 - Offer appears when the card is typed faster than it is stored', async ({ page }) => {
+    // Own settings: this must hold when run alone or retried.
+    await switchCheckoutMode('classic');
+    await configureGateway(config, { ...DCC_ON });
+    await addToCartAndCheckout(page, config.products.physical);
+    await fillBilling(page, { ...billing, email: uniqueEmail() });
+    await selectPaymentMethod(page, config);
+
+    // Keep the gateway's first answer, which misses the expiry date, until the whole card is typed.
+    let release = () => {};
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let firstAnswer: string | undefined;
+    await page.route(/\/form\/version\/.*\/session\//, async (route) => {
+      if (route.request().method() !== 'PUT' || firstAnswer !== undefined) return route.continue();
+      firstAnswer = '';
+      const response = await route.fetch();
+      firstAnswer = await response.text();
+      await released;
+      await route.fulfill({ response });
+    });
+    await fillHostedSessionCC(page, dccCard, config);
+    expect(firstAnswer, 'the first answer misses the expiry date').toContain('fields_in_error');
+    release();
+
+    await expect(page.locator(`#${config.paymentMethodSlug}_currency_conversion`), 'the offer')
+      .toContainText(PAYER_CURRENCY, { timeout: 30_000 });
+  });
+
+  // === DCC-037: The card is stored while its security code is half typed ===
+
+  test('DCC-037 - Offer appears once a half-typed security code is completed', async ({ page }) => {
+    // Own settings: this must hold when run alone or retried.
+    await switchCheckoutMode('classic');
+    await configureGateway(config, { ...DCC_ON });
+    await addToCartAndCheckout(page, config.products.physical);
+    await fillBilling(page, { ...billing, email: uniqueEmail() });
+    await selectPaymentMethod(page, config);
+
+    // Refuse the code as the gateway does when it stores the card before the code is complete.
+    let refuse = true;
+    await page.route(/\/form\/version\/.*\/session\//, async (route) => {
+      if (route.request().method() !== 'PUT' || !refuse) return route.continue();
+      const response = await route.fetch();
+      await route.fulfill({
+        response, json: { errors: { securityCode: 'invalid' }, status: 'fields_in_error', version: '100' },
+      });
+    });
+    const isStore = (r: { url(): string; request(): { method(): string } }) =>
+      r.request().method() === 'PUT' && /\/form\/version\/.*\/session\//.test(r.url());
+    await fillHostedSessionCCPartial(page, config, { number: dccCard.number, month: dccCard.month, year: dccCard.year });
+    // Let every store the number and expiry date ask for end.
+    while (await page.waitForResponse(isStore, { timeout: 5000 }).then(() => true, () => false));
+    refuse = false;
+    await fillHostedSessionCCPartial(page, config, { cvv: dccCard.cvv });
+
+    await expect(page.locator(`#${config.paymentMethodSlug}_currency_conversion`), 'the offer')
+      .toContainText(PAYER_CURRENCY, { timeout: 30_000 });
+  });
 
   // === DCC-005: Setting off ⇒ no quote at all ===
 
