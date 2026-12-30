@@ -120,8 +120,22 @@ const hostedSessions = {
 		// Going back to the page, the browser selects the payer's card again without a change event.
 		jQuery( window ).on( 'pageshow', () => {
 			if (
-				! hostedSessions.isWooBlocks() &&
-				hostedSessions.isPaymentMethodSelected() &&
+				hostedSessions.isWooBlocks() ||
+				! hostedSessions.isPaymentMethodSelected()
+			) {
+				return;
+			}
+			// WooCommerce opened the default payment method's box, so this one may be closed and not set up.
+			const isClosed = jQuery(
+				`.payment_box.payment_method_${ hostedSessions.pluginPrefix }`
+			).is( ':hidden' );
+			if ( isClosed ) {
+				jQuery(
+					`#payment_method_${ hostedSessions.pluginPrefix }`
+				).trigger( 'click' );
+			}
+			if (
+				isClosed ||
 				hostedSessions.isSavedToken() !== hostedSessions.selectedTokenId
 			) {
 				hostedSessions.initHostedSession();
