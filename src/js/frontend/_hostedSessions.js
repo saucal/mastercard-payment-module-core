@@ -16,6 +16,8 @@ const hostedSessions = {
 	$wcForm: null,
 	selectedTokenId: false,
 	dirtyFields: {},
+	runningCheck: null,
+	nextCheck: [],
 
 	init() {
 		if ( ! core_gateway_params || ! core_gateway_params.pluginPrefix ) {
@@ -296,6 +298,9 @@ const hostedSessions = {
 								hostedSessions.preventPropagation
 							);
 
+							// The fields that were replaced never answer a check that was running.
+							hostedSessions.dropRunningCheck();
+
 							// Initial validation of fields
 							hostedSessions
 								.validateForm()
@@ -412,22 +417,51 @@ const hostedSessions = {
 		return false;
 	},
 
+	// The gateway script answers only its newest check, and can mix late answers to the
+	// one before into it. So run one at a time; calls made meanwhile share the next one.
 	validateForm() {
 		return new Promise( ( resolve ) => {
-			PaymentSession.validate( 'card', function ( results ) {
-				for ( const role in results.card ) {
-					if (
-						results.card[ role ].errorReason &&
-						results.card[ role ].errorReason ===
-							'AWAITING_SERVER_RESPONSE'
-					) {
-						return hostedSessions.validateForm().then( resolve );
-					}
-				}
-
-				return resolve( results );
-			} );
+			hostedSessions.nextCheck.push( resolve );
+			if ( ! hostedSessions.runningCheck ) {
+				hostedSessions.runNextCheck();
+			}
 		} );
+	},
+
+	runNextCheck() {
+		const check = hostedSessions.nextCheck;
+		hostedSessions.runningCheck = check;
+		hostedSessions.nextCheck = [];
+
+		PaymentSession.validate( 'card', ( results ) => {
+			if ( hostedSessions.runningCheck !== check ) {
+				return;
+			}
+
+			for ( const role in results.card ) {
+				if (
+					results.card[ role ].errorReason ===
+					'AWAITING_SERVER_RESPONSE'
+				) {
+					hostedSessions.dropRunningCheck();
+					hostedSessions.runNextCheck();
+					return;
+				}
+			}
+
+			hostedSessions.runningCheck = null;
+			check.forEach( ( resolve ) => resolve( results ) );
+			if ( hostedSessions.nextCheck.length ) {
+				hostedSessions.runNextCheck();
+			}
+		} );
+	},
+
+	dropRunningCheck() {
+		hostedSessions.nextCheck.unshift(
+			...( hostedSessions.runningCheck || [] )
+		);
+		hostedSessions.runningCheck = null;
 	},
 
 	validateCardFields( fieldResults, allowEmpty = true, doDCC = true ) {

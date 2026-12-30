@@ -7,7 +7,7 @@ import { checkoutHostedSession, assertOrderComplete } from '../../helpers/flows'
 import { assertCaptureLogTrail, assertChargedCard, expectedOrderStatus } from '../../helpers/assertions';
 import { addToCartAndCheckout } from '../../helpers/cart';
 import { selectPaymentMethod, selectSavedToken, clickPlaceOrder } from '../../helpers/checkout';
-import { fillHostedSessionCC } from '../../helpers/hosted-session';
+import { fillHostedSessionCC, fillHostedSessionCCPartial } from '../../helpers/hosted-session';
 import { frontendLogin } from '../../helpers/wp-login';
 import config from '../../plugin-config';
 import { cards, fourDigits } from '../../fixtures/cards';
@@ -346,5 +346,42 @@ test.describe.serial('Hosted Session - Capture - Classic', () => {
 
     const logs: LogEntry[] = (await getLogs(payDate, '', logOffset)).logs[0]?.content ?? [];
     expect(logs.filter((l) => l.request?.body?.apiOperation === 'PAY'), 'nothing is charged').toHaveLength(0);
+  });
+
+  // === MC-095: Two card changes reported at once ===
+
+  test('MC-095 - Two card changes at once do not freeze the card form', async ({ page }) => {
+    /**
+     * Typing fast starts a check of the card while another one runs, and the
+     * gateway script only ever answers the newest (ClickUp 1dfmcez9703).
+     * Reporting every change twice makes them overlap each time.
+     */
+    const pageErrors: string[] = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+    await page.route(/\/form\/version\/.*\/session\.js/, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        body: `${await response.text()}
+          ;(() => {
+            const onChange = PaymentSession.onChange;
+            PaymentSession.onChange = (fields, callback, ...rest) => onChange(fields, (...change) => {
+              window.cardChanges = (window.cardChanges || 0) + 1;
+              callback(...change);
+              callback(...change);
+            }, ...rest);
+          })();`,
+      });
+    });
+
+    await configureGateway(config, { checkout_mode: 'hosted_session', currency_conversion: 'no' });
+    await switchCheckoutMode('classic');
+    await addToCartAndCheckout(page, config.products.physical);
+    await selectPaymentMethod(page, config);
+    await fillHostedSessionCCPartial(page, config, { number: cards.mastercard.number });
+
+    expect(await page.evaluate(() => (window as any).cardChanges), 'card changes reported twice').toBeGreaterThan(0);
+    await expect(page.locator('#payment .blockUI'), 'the loading overlay').toHaveCount(0, { timeout: 10_000 });
+    expect(pageErrors, 'errors on the page').toEqual([]);
   });
 });
