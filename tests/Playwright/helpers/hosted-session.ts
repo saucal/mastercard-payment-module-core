@@ -23,7 +23,7 @@ const MPGS_IFRAME_TIMEOUT = 30000;
  * MPGS hosted session renders one iframe per field (number, expiryMonth, expiryYear, securityCode).
  * Returns both the FrameLocator (for content access) and the iframe index (for outer element click).
  */
-async function findFieldFrame(page: Page, config: PluginConfig, fieldId: string, timeout = MPGS_IFRAME_TIMEOUT): Promise<FrameLocator> {
+export async function findFieldFrame(page: Page, config: PluginConfig, fieldId: string, timeout = MPGS_IFRAME_TIMEOUT): Promise<FrameLocator> {
   const iframes = page.locator(config.mpgsIframePattern);
   const start = Date.now();
 

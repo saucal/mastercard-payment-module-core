@@ -342,8 +342,11 @@ const hostedSessions = {
 			],
 			function ( fieldSelector, role ) {
 				const timeoutBlock = setTimeout( function () {
-					// Only block if validation takes too long
-					hostedSessions.blockFieldset();
+					// Only block if validation takes too long. Without the card form it would
+					// cover the whole payment step, and removed fields never answer.
+					if ( hostedSessions.$ccFieldset.is( ':visible' ) ) {
+						hostedSessions.blockFieldset();
+					}
 				}, 100 );
 
 				hostedSessions.dirtyFields[ role ] = true;

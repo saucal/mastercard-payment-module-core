@@ -4,7 +4,7 @@ import { checkoutHostedSession, assertOrderComplete } from '../../helpers/flows'
 import { assertCaptureLogTrail, assertChargedCard, expectedOrderStatus } from '../../helpers/assertions';
 import { addToCartAndCheckout } from '../../helpers/cart';
 import { selectPaymentMethod, selectSavedToken, clickPlaceOrder } from '../../helpers/checkout';
-import { fillHostedSessionCC } from '../../helpers/hosted-session';
+import { fillHostedSessionCC, findFieldFrame } from '../../helpers/hosted-session';
 import { handle3DSChallenge } from '../../helpers/three-ds';
 import { frontendLogin } from '../../helpers/wp-login';
 import config from '../../plugin-config';
@@ -210,5 +210,34 @@ test.describe.serial('Hosted Session - Capture - Blocks', () => {
     const orderNumber = page.url().match(/order-received\/(\d+)/)![1];
     const { transactionId } = await verifyOrderViaAPI(orderNumber, config);
     await assertChargedCard({ payDate, logOffset, transactionId: transactionId!, card: cards.visaChallenge });
+  });
+
+  // === MC-096: The card form goes away while the card is checked ===
+
+  test('MC-096 - Leave a half typed card for Cash on delivery, then go back to it', async ({ page }) => {
+    /**
+     * Leaving the number starts a check of the card, and picking Cash on
+     * delivery removes the fields that would answer it. The payment step stayed
+     * covered, with no way back to the card (ClickUp 1dfmcez9703).
+     */
+    // Own settings: this must hold when run alone.
+    await switchCheckoutMode('blocks');
+    await configureGateway(config, { checkout_mode: 'hosted_session', currency_conversion: 'no' });
+    await addToCartAndCheckout(page, config.products.physical);
+    await selectPaymentMethod(page, config);
+    const number = await findFieldFrame(page, config, 'number');
+    await number.locator('#number').click();
+    await page.keyboard.type(cards.mastercard.number);
+
+    // Straight from the number field: leaving it any other way lets the check finish first.
+    await page.locator('label[for="radio-control-wc-payment-method-options-cod"]').click();
+    await expect(page.locator('#radio-control-wc-payment-method-options-cod')).toBeChecked();
+    // The overlay comes 100 ms later.
+    await page.waitForTimeout(1000);
+    await expect(page.locator('.wc-block-checkout__payment-method .blockUI'), 'the loading overlay')
+      .toHaveCount(0, { timeout: 10_000 });
+
+    await selectPaymentMethod(page, config);
+    await fillHostedSessionCC(page, cards.mastercard, config);
   });
 });
