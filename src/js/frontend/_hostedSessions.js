@@ -117,6 +117,16 @@ const hostedSessions = {
 			'update_checkout',
 			hostedSessions.unblockForm
 		);
+		// Going back to the page, the browser selects the payer's card again without a change event.
+		jQuery( window ).on( 'pageshow', () => {
+			if (
+				! hostedSessions.isWooBlocks() &&
+				hostedSessions.isPaymentMethodSelected() &&
+				hostedSessions.isSavedToken() !== hostedSessions.selectedTokenId
+			) {
+				hostedSessions.initHostedSession();
+			}
+		} );
 
 		const $checkout_form = jQuery(
 			'form.woocommerce-checkout, form.wc-block-checkout__form'

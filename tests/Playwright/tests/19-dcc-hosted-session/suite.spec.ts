@@ -1,5 +1,7 @@
 import { test, expect } from '../../fixtures/test';
-import { switchCheckoutMode, configureGateway, getLogEntryCount, verifyOrderViaAPI } from '../../helpers/wc-api';
+import {
+  switchCheckoutMode, configureGateway, createPendingOrder, findCustomerIdByEmail, getLogEntryCount, verifyOrderViaAPI,
+} from '../../helpers/wc-api';
 import { addToCartAndCheckout } from '../../helpers/cart';
 import {
   fillBilling,
@@ -451,6 +453,48 @@ test.describe.serial('DCC - Hosted Session', () => {
 
     await expect(page.locator(`#${config.paymentMethodSlug}_currency_conversion`), 'the offer')
       .toContainText(PAYER_CURRENCY, { timeout: 30_000 });
+  });
+
+  // === DCC-036: The browser puts back the picked card without telling the page ===
+
+  test('DCC-036 - Back on the pay page offers for the card that is picked', async ({ page }) => {
+    // A second saved card, with an offer in another currency.
+    await checkoutHostedSession(page, config, {
+      productId: config.products.physical,
+      card: cards.visaFrictionless,
+      loginAs: returning,
+      useNewToken: true,
+      saveCard: true,
+      requireDccOffer: true,
+    });
+    const { orderId, orderKey, paymentUrl } = await createPendingOrder({
+      productId: config.products.physical,
+      customerId: await findCustomerIdByEmail(returning.email),
+      email: returning.email,
+      billing,
+    });
+    await page.goto(paymentUrl || `/checkout/order-pay/${orderId}/?pay_for_order=true&key=${orderKey}`);
+    await selectPaymentMethod(page, config);
+
+    const savedCards = page.locator('li.woocommerce-SavedPaymentMethods-token');
+    await expect(savedCards).toHaveCount(2);
+    const notDefault = savedCards.filter({ has: page.locator('input:not(:checked)') });
+    const [currency, otherCurrency] = /1271/.test(await notDefault.innerText()) ? ['EUR', 'GBP'] : ['GBP', 'EUR'];
+    const quoteArea = page.locator(`#${config.paymentMethodSlug}_currency_conversion`);
+    await expect(quoteArea).toContainText(otherCurrency, { timeout: 30_000 });
+    const picked = await notDefault.locator('input').getAttribute('id');
+    await notDefault.locator('label').click();
+    await expect(quoteArea).toContainText(currency, { timeout: 30_000 });
+
+    await page.goto('/my-account/');
+    await page.goBack();
+    await expect(page.locator(`#${picked}`), 'the browser keeps the picked card').toBeChecked();
+    await page.waitForTimeout(5000);
+    await expect(quoteArea, "the picked card's offer").toContainText(currency, { timeout: 30_000 });
+    expect(await answerDccOffer(page, config, 'accept')).toBe(true);
+    await clickPlaceOrder(page);
+    await page.waitForURL(/order-received/, { timeout: 60000 });
+    await assertDccOrderMeta(String(orderId), config, { payerCurrency: currency });
   });
 
   // === DCC-005: Setting off ⇒ no quote at all ===
