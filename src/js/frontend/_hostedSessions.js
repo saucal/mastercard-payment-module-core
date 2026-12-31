@@ -16,6 +16,8 @@ const hostedSessions = {
 	$wcForm: null,
 	selectedTokenId: false,
 	dirtyFields: {},
+	runningCheck: null,
+	waitingForCheck: [],
 
 	init() {
 		if ( ! core_gateway_params || ! core_gateway_params.pluginPrefix ) {
@@ -277,6 +279,8 @@ const hostedSessions = {
 					callbacks: {
 						initialized: ( response ) => {
 							clearTimeout( hostedSessions.initWatchdog );
+							// The fields that were replaced never answer it: the next one runs for all.
+							hostedSessions.runningCheck = null;
 							if ( response?.status && response.status !== 'ok' ) {
 								hostedSessions.failInitialization();
 								// Fields of an expired session fail to initialize.
@@ -338,8 +342,11 @@ const hostedSessions = {
 			],
 			function ( fieldSelector, role ) {
 				const timeoutBlock = setTimeout( function () {
-					// Only block if validation takes too long
-					hostedSessions.blockFieldset();
+					// Only block if validation takes too long. Without the card form it would
+					// cover the whole payment step, and removed fields never answer.
+					if ( hostedSessions.$ccFieldset.is( ':visible' ) ) {
+						hostedSessions.blockFieldset();
+					}
 				}, 100 );
 
 				hostedSessions.dirtyFields[ role ] = true;
@@ -412,21 +419,42 @@ const hostedSessions = {
 		return false;
 	},
 
+	// The gateway script answers only its newest check, and can mix late answers to the
+	// one before into it. So run one at a time, and again if another was asked for meanwhile.
 	validateForm() {
 		return new Promise( ( resolve ) => {
-			PaymentSession.validate( 'card', function ( results ) {
-				for ( const role in results.card ) {
-					if (
-						results.card[ role ].errorReason &&
-						results.card[ role ].errorReason ===
-							'AWAITING_SERVER_RESPONSE'
-					) {
-						return hostedSessions.validateForm().then( resolve );
-					}
-				}
+			hostedSessions.waitingForCheck.push( resolve );
+			if ( ! hostedSessions.runningCheck ) {
+				hostedSessions.runCheck();
+			}
+		} );
+	},
 
-				return resolve( results );
-			} );
+	runCheck() {
+		const check = {};
+		const asked = hostedSessions.waitingForCheck.length;
+		hostedSessions.runningCheck = check;
+
+		PaymentSession.validate( 'card', ( results ) => {
+			if ( hostedSessions.runningCheck !== check ) {
+				return;
+			}
+
+			if (
+				hostedSessions.waitingForCheck.length > asked ||
+				Object.values( results.card ).some(
+					( result ) =>
+						result.errorReason === 'AWAITING_SERVER_RESPONSE'
+				)
+			) {
+				hostedSessions.runCheck();
+				return;
+			}
+
+			hostedSessions.runningCheck = null;
+			hostedSessions.waitingForCheck
+				.splice( 0 )
+				.forEach( ( resolve ) => resolve( results ) );
 		} );
 	},
 
